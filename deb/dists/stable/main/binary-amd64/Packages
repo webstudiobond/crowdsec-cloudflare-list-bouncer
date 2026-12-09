@@ -1,13 +1,13 @@
 Package: crowdsec-cloudflare-list-bouncer
-Version: 0.4.3
+Version: 0.4.4
 Architecture: amd64
 Maintainer: underhax <https://github.com/underhax>
-Installed-Size: 6817
-Filename: pool/main/crowdsec-cloudflare-list-bouncer_0.4.3_amd64.deb
-Size: 2986586
-MD5sum: 368d0088b5517326d2a1930f237b7c1c
-SHA1: cfd0668f610192d180b7b76201bd34131ed59e78
-SHA256: 1b3a01ad87a3aecf8c40dfec41b72327b621676f966c75d09d1e1aa90fca004a
+Installed-Size: 6837
+Filename: pool/main/crowdsec-cloudflare-list-bouncer_0.4.4_amd64.deb
+Size: 2994024
+MD5sum: 2f6b66c8a62034a2601d7ae0feb03b94
+SHA1: d0fbd1d5da580c2eb8b95abb216e0ead958f75ef
+SHA256: 1942e599d15944f7f09c41a8206e0d5d94af1c81925dbdad5fb682224863ace5
 Section: net
 Priority: optional
 Homepage: https://github.com/webstudiobond/crowdsec-cloudflare-list-bouncer
