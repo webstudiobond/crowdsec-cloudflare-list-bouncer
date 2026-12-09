@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s inherit_errexit
 
 REPO="webstudiobond/crowdsec-cloudflare-list-bouncer"
 BIN_NAME="crowdsec-cloudflare-list-bouncer"

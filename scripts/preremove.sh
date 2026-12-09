@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s inherit_errexit
 
 SERVICE_NAME="crowdsec-cloudflare-list-bouncer.service"
 SYSTEMD_RUN_DIR="/run/systemd/system"
