@@ -4,6 +4,7 @@ shopt -s inherit_errexit
 
 REPO="webstudiobond/crowdsec-cloudflare-list-bouncer"
 BIN_NAME="crowdsec-cloudflare-list-bouncer"
+INSTALL_TMP_DIR=""
 
 die() {
   local message
@@ -20,7 +21,15 @@ usage() {
 }
 
 cleanup() {
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM ERR
+  case "${INSTALL_TMP_DIR:-}" in
+  "")
+    ;;
+  *)
+    rm -rf -- "${INSTALL_TMP_DIR}"
+    INSTALL_TMP_DIR=""
+    ;;
+  esac
 }
 
 has_command() {
@@ -105,6 +114,25 @@ detect_arch() {
     ;;
   *)
     die "Unsupported architecture: ${machine}"
+    ;;
+  esac
+}
+
+resolve_package_arch() {
+  local pkg_format
+  local arch
+  pkg_format="${1}"
+  arch="${2}"
+
+  case "${pkg_format}:${arch}" in
+  rpm:amd64)
+    printf "x86_64"
+    ;;
+  rpm:arm64)
+    printf "aarch64"
+    ;;
+  *)
+    printf "%s" "${arch}"
     ;;
   esac
 }
@@ -232,18 +260,19 @@ main() {
   esac
 
   check_privileges
-
   check_dependencies
 
   local arch
   local pkg_format
+  local asset_arch
   arch="$(detect_arch)"
   pkg_format="$(detect_package_format)"
+  asset_arch="$(resolve_package_arch "${pkg_format}" "${arch}")"
 
   printf "Detected architecture: %s, package format: %s\n" "${arch}" "${pkg_format}"
 
   local release_json
-  release_json="$(curl -fSs "https://api.github.com/repos/${REPO}/releases/latest" || die "Failed to query GitHub Releases API")"
+  release_json="$(curl --proto '=https' --tlsv1.2 -fSs "https://api.github.com/repos/${REPO}/releases/latest" || die "Failed to query GitHub Releases API")"
 
   local latest_version
   latest_version="$(printf "%s" "${release_json}" | jq -r '.tag_name // empty' || true)"
@@ -269,27 +298,46 @@ main() {
   esac
 
   local asset_name
-  asset_name="$(printf "%s" "${release_json}" | jq -r --arg fmt ".${pkg_format}" --arg arch "${arch}" '.assets[] | select((.name | endswith($fmt)) and (.name | contains($arch))) | .name' | head -n 1 || true)"
+  asset_name="$(printf "%s" "${release_json}" | jq -r --arg fmt ".${pkg_format}" --arg arch "${asset_arch}" '.assets[] | select((.name | endswith($fmt)) and (.name | contains($arch))) | .name' | head -n 1 || true)"
   test -n "${asset_name}" || die "No matching release asset found for architecture ${arch} and format ${pkg_format}"
+
+  case "${asset_name}" in
+  . | .. | */*)
+    die "Invalid release asset name: ${asset_name}"
+    ;;
+  *)
+    ;;
+  esac
 
   local download_url
   download_url="$(printf "%s" "${release_json}" | jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .browser_download_url' || true)"
   test -n "${download_url}" || die "Failed to obtain download URL for asset ${asset_name}"
+
+  case "${download_url}" in
+  https://*)
+    ;;
+  *)
+    die "Refusing non-HTTPS download URL for ${asset_name}"
+    ;;
+  esac
 
   local expected_hash
   expected_hash="$(printf "%s" "${release_json}" | jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' || true)"
   expected_hash="${expected_hash#sha256:}"
   test -n "${expected_hash}" || die "Checksum digest for ${asset_name} is missing from release metadata"
 
-  local tmp_dir
-  tmp_dir="$(mktemp -d)" || die "Failed to create temporary directory"
-  trap 'rm -rf "${tmp_dir}"' EXIT INT TERM
+  if ! [[ ${expected_hash} =~ ^[0-9a-fA-F]{64}$ ]]; then
+    die "Checksum digest for ${asset_name} has invalid format"
+  fi
+
+  INSTALL_TMP_DIR="$(mktemp -d)" || die "Failed to create temporary directory"
+  trap cleanup EXIT INT TERM ERR
 
   local target_path
-  target_path="${tmp_dir}/${asset_name}"
+  target_path="${INSTALL_TMP_DIR}/${asset_name}"
 
   printf "Downloading %s...\n" "${asset_name}"
-  curl -fSsL "${download_url}" -o "${target_path}" || die "Failed to download ${asset_name}"
+  curl --proto '=https' --tlsv1.2 -fSsL "${download_url}" -o "${target_path}" || die "Failed to download ${asset_name}"
 
   printf "Verifying SHA256 checksum...\n"
   verify_checksum "${target_path}" "${expected_hash}"
@@ -298,10 +346,10 @@ main() {
   printf "Installing package...\n"
   case "${pkg_format}" in
   deb)
-    run_privileged dpkg -i "${target_path}"
+    run_privileged dpkg -i -- "${target_path}"
     ;;
   rpm)
-    run_privileged rpm -Uvh "${target_path}"
+    run_privileged rpm -Uvh -- "${target_path}"
     ;;
   *)
     die "Unsupported package format: ${pkg_format}"
@@ -315,7 +363,7 @@ main() {
 
 case "${BASH_SOURCE[0]}" in
 "${0}" | "${BASH_SOURCE_OVERRIDE:-}")
-  trap cleanup EXIT INT TERM
+  trap cleanup EXIT INT TERM ERR
   main "$@"
   ;;
 *)

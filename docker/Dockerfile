@@ -11,7 +11,7 @@ ARG VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath \
     -ldflags="-s -w -X 'main.Version=${VERSION}'" \
     -o /bin/crowdsec-cloudflare-list-bouncer \
     ./cmd/crowdsec-cloudflare-list-bouncer

@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 SERVICE_NAME="crowdsec-cloudflare-list-bouncer.service"
-SYSTEMD_RUN_DIR="/run/systemd/system"
+SYSTEMD_RUN_DIR="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
 
 die() {
   local message
@@ -12,14 +12,19 @@ die() {
   exit 1
 }
 
+warn() {
+  printf "Warning: %s\n" "$1" >&2
+}
+
 usage() {
-  printf "Usage: %s [OPTIONS] [ACTION]\n" "$0"
+  printf "Usage: %s [OPTIONS] [ACTION] [NEW_VERSION]\n" "$0"
   printf "Pre-removal service de-registration for crowdsec-cloudflare-list-bouncer.\n"
   printf "Options:\n"
-  printf "  -h, --help    Display usage instructions\n"
+  printf "  -h, --help      Display usage instructions\n"
   printf "Actions:\n"
-  printf "  remove        Stop and disable the service\n"
-  printf "  upgrade       Stop the service without disabling\n"
+  printf "  remove          Stop and disable the service\n"
+  printf "  upgrade         Keep the service running until the new version is configured\n"
+  printf "  failed-upgrade  Keep the service running while the old version is restored\n"
 }
 
 cleanup() {
@@ -33,16 +38,26 @@ check_systemd_active() {
   printf "%s" "${active}"
 }
 
-stop_service() {
-  local systemd_state
-  systemd_state="$(check_systemd_active)"
-  case "${systemd_state}" in
-  yes)
-    systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null && systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+stop_unit() {
+  local unit
+  local state
+  unit="$1"
+  state="$(systemctl is-active "${unit}" 2>/dev/null || true)"
+  case "${state}" in
+  active | activating | reloading | deactivating)
+    systemctl stop "${unit}" >/dev/null 2>&1 || warn "${unit} could not be stopped"
     ;;
   *)
     ;;
   esac
+}
+
+disable_unit() {
+  local unit
+  unit="$1"
+  if systemctl is-enabled --quiet "${unit}" 2>/dev/null; then
+    systemctl disable "${unit}" >/dev/null 2>&1 || warn "${unit} could not be disabled"
+  fi
 }
 
 stop_and_disable_service() {
@@ -50,8 +65,8 @@ stop_and_disable_service() {
   systemd_state="$(check_systemd_active)"
   case "${systemd_state}" in
   yes)
-    systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null && systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
-    systemctl is-enabled --quiet "${SERVICE_NAME}" 2>/dev/null && systemctl disable "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    stop_unit "${SERVICE_NAME}"
+    disable_unit "${SERVICE_NAME}"
     ;;
   *)
     ;;
@@ -59,8 +74,6 @@ stop_and_disable_service() {
 }
 
 main() {
-  trap cleanup EXIT INT TERM
-
   case "${TRACE:-0}" in
   1)
     set -x
@@ -78,16 +91,9 @@ main() {
     cleanup
     return 0
     ;;
-  upgrade)
-    stop_service
+  upgrade | failed-upgrade | [1-9]*)
     ;;
-  0)
-    stop_and_disable_service
-    ;;
-  [1-9]*)
-    stop_service
-    ;;
-  "" | remove | deconfigure | failed-upgrade)
+  0 | "" | remove | deconfigure)
     stop_and_disable_service
     ;;
   *)

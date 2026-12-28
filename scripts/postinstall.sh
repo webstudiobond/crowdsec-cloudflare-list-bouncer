@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 SERVICE_NAME="crowdsec-cloudflare-list-bouncer.service"
-SYSTEMD_RUN_DIR="/run/systemd/system"
+SYSTEMD_RUN_DIR="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
 
 die() {
   local message
@@ -12,13 +12,20 @@ die() {
   exit 1
 }
 
+warn() {
+  printf "Warning: %s\n" "$1" >&2
+}
+
 usage() {
-  printf "Usage: %s [OPTIONS] [ACTION] [OLD_VERSION]\n" "$0"
+  printf "Usage: %s [OPTIONS] [ACTION] [PREVIOUS_VERSION]\n" "$0"
   printf "Post-installation service registration for crowdsec-cloudflare-list-bouncer.\n"
   printf "Options:\n"
   printf "  -h, --help    Display usage instructions\n"
   printf "Actions:\n"
-  printf "  configure     Register and optionally restart the service\n"
+  printf "  configure     Reload systemd; restart the service when it replaced an older version\n"
+  printf "  abort-*       Reload systemd and leave the service untouched\n"
+  printf "Nothing is enabled or started after the first installation: the administrator\n"
+  printf "enables crowdsec-cloudflare-list-bouncer.service after writing the configuration.\n"
 }
 
 cleanup() {
@@ -32,33 +39,54 @@ check_systemd_active() {
   printf "%s" "${active}"
 }
 
-configure_service() {
-  local old_version
-  old_version="${1:-}"
-
+sync_systemd() {
+  local restart_daemon
   local systemd_state
+  restart_daemon="${1:-no}"
   systemd_state="$(check_systemd_active)"
   case "${systemd_state}" in
   yes)
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    local enabled_state
-    enabled_state="$(systemctl is-enabled "${SERVICE_NAME}" 2>/dev/null || printf "disabled")"
-    case "${enabled_state}" in
-    enabled)
-      ;;
-    *)
-      systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
-      ;;
-    esac
-    case "${old_version}" in
-    ?*)
-      systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || warn "systemd could not reload its units"
+    case "${restart_daemon}" in
+    yes)
+      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+        systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || warn "${SERVICE_NAME} could not be restarted"
+      fi
       ;;
     *)
       ;;
     esac
     ;;
   *)
+    ;;
+  esac
+}
+
+replaced_older_version() {
+  local first_arg
+  local previous_version
+  first_arg="${1:-}"
+  previous_version="${2:-}"
+
+  case "${first_arg}" in
+  configure)
+    case "${previous_version}" in
+    "")
+      printf "no"
+      ;;
+    *)
+      printf "yes"
+      ;;
+    esac
+    ;;
+  1)
+    printf "no"
+    ;;
+  [0-9]*)
+    printf "yes"
+    ;;
+  *)
+    printf "no"
     ;;
   esac
 }
@@ -75,23 +103,19 @@ main() {
   local first_arg
   first_arg="${1:-}"
 
-  local second_arg
-  second_arg="${2:-}"
-
   case "${first_arg}" in
   -h | --help)
     usage
     cleanup
     return 0
     ;;
-  "" | configure)
-    configure_service "${second_arg}"
+  "" | abort-remove | abort-deconfigure | abort-upgrade)
+    sync_systemd "no"
     ;;
-  1)
-    configure_service ""
-    ;;
-  [2-9]*)
-    configure_service "${first_arg}"
+  configure | [0-9]*)
+    local restart_flag
+    restart_flag="$(replaced_older_version "$@")"
+    sync_systemd "${restart_flag}"
     ;;
   *)
     die "Invalid argument: ${first_arg}"

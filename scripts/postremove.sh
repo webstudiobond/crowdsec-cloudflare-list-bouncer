@@ -3,10 +3,11 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 SERVICE_NAME="crowdsec-cloudflare-list-bouncer.service"
-SYSTEMD_RUN_DIR="/run/systemd/system"
+SYSTEMD_RUN_DIR="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
 TARGETS_DIR="/etc/crowdsec/bouncers/cloudflare-list-targets.d"
 DEFAULTS_FILE="/etc/default/crowdsec-cloudflare-list-bouncer"
 MAIN_CONFIG_FILE="/etc/crowdsec/bouncers/crowdsec-cloudflare-list-bouncer.yaml"
+SERVICE_FILE="/etc/systemd/system/crowdsec-cloudflare-list-bouncer.service"
 
 die() {
   local message
@@ -15,15 +16,18 @@ die() {
   exit 1
 }
 
+warn() {
+  printf "Warning: %s\n" "$1" >&2
+}
+
 usage() {
-  printf "Usage: %s [OPTIONS] [ACTION]\n" "$0"
+  printf "Usage: %s [OPTIONS] [ACTION] [VERSION]\n" "$0"
   printf "Post-removal cleanup and systemd daemon reload for crowdsec-cloudflare-list-bouncer.\n"
   printf "Options:\n"
   printf "  -h, --help    Display usage instructions\n"
   printf "Actions:\n"
-  printf "  remove        Standard package removal\n"
-  printf "  purge         Complete removal including residual configuration directories\n"
-  printf "  upgrade       Package upgrade notification\n"
+  printf "  remove        Reload systemd after the package was removed or upgraded\n"
+  printf "  purge         Remove configuration, unit file, and reload systemd\n"
 }
 
 cleanup() {
@@ -42,7 +46,7 @@ reload_systemd() {
   systemd_state="$(check_systemd_active)"
   case "${systemd_state}" in
   yes)
-    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || warn "systemd could not reload its units"
     systemctl reset-failed "${SERVICE_NAME}" >/dev/null 2>&1 || true
     ;;
   *)
@@ -50,10 +54,46 @@ reload_systemd() {
   esac
 }
 
-purge_residual_dirs() {
-  test -d "${TARGETS_DIR}" && rm -rf "${TARGETS_DIR}" 2>/dev/null || true
-  test -f "${DEFAULTS_FILE}" && rm -f "${DEFAULTS_FILE}" 2>/dev/null || true
-  test -f "${MAIN_CONFIG_FILE}" && rm -f "${MAIN_CONFIG_FILE}" 2>/dev/null || true
+path_state() {
+  local path
+  local present
+  path="$1"
+  present="no"
+  if test -e "${path}" || test -L "${path}"; then
+    present="yes"
+  fi
+  printf "%s" "${present}"
+}
+
+remove_entry() {
+  local mode
+  local path
+  local present
+  mode="$1"
+  path="$2"
+  present="$(path_state "${path}")"
+  case "${present}" in
+  yes)
+    rm "${mode}" -- "${path}" 2>/dev/null || warn "${path} could not be removed"
+    ;;
+  *)
+    ;;
+  esac
+}
+
+remove_directory() {
+  remove_entry "-rf" "$1"
+}
+
+remove_file() {
+  remove_entry "-f" "$1"
+}
+
+purge_residual_files() {
+  remove_directory "${TARGETS_DIR}"
+  remove_file "${DEFAULTS_FILE}"
+  remove_file "${MAIN_CONFIG_FILE}"
+  remove_file "${SERVICE_FILE}"
 }
 
 main() {
@@ -71,11 +111,12 @@ main() {
   case "${action}" in
   -h | --help)
     usage
-    exit 0
+    cleanup
+    return 0
     ;;
   purge)
+    purge_residual_files
     reload_systemd
-    purge_residual_dirs
     ;;
   remove | upgrade | failed-upgrade | abort-install | abort-upgrade | disappear | [0-9]* | "")
     reload_systemd
@@ -86,7 +127,7 @@ main() {
   esac
 
   cleanup
-  exit 0
+  return 0
 }
 
 case "${BASH_SOURCE[0]}" in

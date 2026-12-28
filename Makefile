@@ -6,7 +6,7 @@ COVERAGE_DIR  := coverage
 
 .PHONY: go-check go-test go-coverage go-vulncheck go-verify security-trivy docker-lint \
         shell-lint shell-fmt shell-test shell-coverage shell-verify secrets-scan \
-        verify coverage build install uninstall clean
+        verify coverage build build-amd64 build-arm64 install uninstall clean
 
 go-check:
 	@test -z "$$(gofmt -s -l .)" || (echo "Unformatted files found. Run 'gofmt -s -w .' to fix them." && false)
@@ -56,7 +56,13 @@ verify: go-verify shell-verify docker-lint security-trivy secrets-scan
 coverage: go-coverage shell-coverage
 
 build:
-	go build -ldflags "-s -w -X main.Version=$(VERSION)" -o crowdsec-cloudflare-list-bouncer ./cmd/crowdsec-cloudflare-list-bouncer
+	go build -trimpath -ldflags "-s -w -X main.Version=$(VERSION)" -o crowdsec-cloudflare-list-bouncer ./cmd/crowdsec-cloudflare-list-bouncer
+
+build-amd64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.Version=$(VERSION)" -o crowdsec-cloudflare-list-bouncer ./cmd/crowdsec-cloudflare-list-bouncer
+
+build-arm64:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.Version=$(VERSION)" -o crowdsec-cloudflare-list-bouncer ./cmd/crowdsec-cloudflare-list-bouncer
 
 install: build
 	install -d /usr/bin /etc/default /etc/crowdsec/bouncers/cloudflare-list-targets.d /etc/systemd/system
@@ -75,4 +81,4 @@ uninstall:
 	systemctl daemon-reload
 
 clean:
-	rm -rf $(COVERAGE_DIR) .bashunit coverage.out dist
+	rm -rf $(COVERAGE_DIR) .bashunit coverage.out coverage.html *.out dist crowdsec-cloudflare-list-bouncer build_linux_amd64 build_linux_arm64 release_archives release_packages signed_repo

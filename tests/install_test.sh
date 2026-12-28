@@ -653,6 +653,136 @@ test_install_main_missing_checksum() {
   assert_equals "1" "${exit_code}"
 }
 
+test_install_resolve_package_arch_deb_amd64() {
+  local result
+  result="$(resolve_package_arch "deb" "amd64")"
+  assert_equals "amd64" "${result}"
+}
+
+test_install_resolve_package_arch_deb_arm64() {
+  local result
+  result="$(resolve_package_arch "deb" "arm64")"
+  assert_equals "arm64" "${result}"
+}
+
+test_install_resolve_package_arch_rpm_amd64() {
+  local result
+  result="$(resolve_package_arch "rpm" "amd64")"
+  assert_equals "x86_64" "${result}"
+}
+
+test_install_resolve_package_arch_rpm_arm64() {
+  local result
+  result="$(resolve_package_arch "rpm" "arm64")"
+  assert_equals "aarch64" "${result}"
+}
+
+test_install_cleanup_removes_tmp_dir() {
+  local tracked_dir
+  tracked_dir="$(mktemp -d)"
+  assert_directory_exists "${tracked_dir}"
+  (
+    INSTALL_TMP_DIR="${tracked_dir}"
+    cleanup
+    assert_equals "" "${INSTALL_TMP_DIR}"
+  )
+  assert_successful_code
+  assert_directory_not_exists "${tracked_dir}"
+}
+
+test_install_main_invalid_asset_name() {
+  local exit_code
+  set +e
+  (
+    check_dependencies() {
+      return 0
+    }
+    detect_arch() {
+      printf "amd64"
+    }
+    detect_package_format() {
+      printf "deb"
+    }
+    curl() {
+      printf '{"tag_name":"v1.0.0","assets":[{"name":"../bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
+    }
+    get_current_version() {
+      printf "none"
+    }
+    main
+    check_dependencies >/dev/null
+    detect_arch >/dev/null
+    detect_package_format >/dev/null
+    curl "" >/dev/null
+    get_current_version >/dev/null
+  ) >/dev/null 2>&1
+  exit_code=$?
+  set -e
+  assert_equals "1" "${exit_code}"
+}
+
+test_install_main_non_https_download_url() {
+  local exit_code
+  set +e
+  (
+    check_dependencies() {
+      return 0
+    }
+    detect_arch() {
+      printf "amd64"
+    }
+    detect_package_format() {
+      printf "deb"
+    }
+    curl() {
+      printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"http://example.com/test.deb","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
+    }
+    get_current_version() {
+      printf "none"
+    }
+    main
+    check_dependencies >/dev/null
+    detect_arch >/dev/null
+    detect_package_format >/dev/null
+    curl "" >/dev/null
+    get_current_version >/dev/null
+  ) >/dev/null 2>&1
+  exit_code=$?
+  set -e
+  assert_equals "1" "${exit_code}"
+}
+
+test_install_main_invalid_checksum_format() {
+  local exit_code
+  set +e
+  (
+    check_dependencies() {
+      return 0
+    }
+    detect_arch() {
+      printf "amd64"
+    }
+    detect_package_format() {
+      printf "deb"
+    }
+    curl() {
+      printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:not-a-valid-hex-digest"}]}'
+    }
+    get_current_version() {
+      printf "none"
+    }
+    main
+    check_dependencies >/dev/null
+    detect_arch >/dev/null
+    detect_package_format >/dev/null
+    curl "" >/dev/null
+    get_current_version >/dev/null
+  ) >/dev/null 2>&1
+  exit_code=$?
+  set -e
+  assert_equals "1" "${exit_code}"
+}
+
 test_install_main_download_failure() {
   local exit_code
   set +e
@@ -670,15 +800,12 @@ test_install_main_download_failure() {
       printf "none"
     }
     curl() {
-      case "$1" in
-      -fSs)
-        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:abc"}]}'
-        ;;
-      -fSsL)
+      case "$*" in
+      *" -o "*)
         return 1
         ;;
       *)
-        return 0
+        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
         ;;
       esac
     }
@@ -717,15 +844,14 @@ test_install_main_deb_success() {
       printf "none"
     }
     curl() {
-      case "$1" in
-      -fSs)
-        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:abc"}]}'
-        ;;
-      -fSsL)
-        touch "$4"
+      case "$*" in
+      *" -o "*)
+        local out_path
+        out_path="${*: -1}"
+        touch "${out_path}"
         ;;
       *)
-        return 0
+        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
         ;;
       esac
     }
@@ -762,15 +888,14 @@ test_install_main_rpm_success() {
       printf "none"
     }
     curl() {
-      case "$1" in
-      -fSs)
-        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_arm64.rpm","browser_download_url":"https://example.com/test.rpm","digest":"sha256:abc"}]}'
-        ;;
-      -fSsL)
-        touch "$4"
+      case "$*" in
+      *" -o "*)
+        local out_path
+        out_path="${*: -1}"
+        touch "${out_path}"
         ;;
       *)
-        return 0
+        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer-1.0.0.aarch64.rpm","browser_download_url":"https://example.com/test.rpm","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
         ;;
       esac
     }
@@ -809,15 +934,14 @@ test_install_main_unsupported_package_format() {
       printf "none"
     }
     curl() {
-      case "$1" in
-      -fSs)
-        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.apk","browser_download_url":"https://example.com/test.apk","digest":"sha256:abc"}]}'
-        ;;
-      -fSsL)
-        touch "$4"
+      case "$*" in
+      *" -o "*)
+        local out_path
+        out_path="${*: -1}"
+        touch "${out_path}"
         ;;
       *)
-        return 0
+        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.apk","browser_download_url":"https://example.com/test.apk","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
         ;;
       esac
     }

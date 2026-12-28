@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -15,6 +19,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -26,6 +32,14 @@ jobs:
           go mod tidy
           git diff --exit-code
 
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -s -l .)"
+          if [ -n "${unformatted}" ]; then
+            printf 'Unformatted Go files:\n%s\n' "${unformatted}" >&2
+            exit 1
+          fi
+
       - name: go vet
         run: go vet ./...
 
@@ -33,7 +47,30 @@ jobs:
         run: go test -v -race ./...
 
       - name: Build check
-        run: go build -v ./...
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -v ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -v ./...
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: mfinelli/setup-shfmt@3322b7e3451eefe35e3b34bc5f22218f232096f2 # v5.0.0
+
+      - name: Lint shell scripts
+        run: |
+          shellcheck --enable=all -x scripts/*.sh tests/*.sh
+          shfmt -d -s -i 2 scripts/*.sh tests/*.sh
+
+      - uses: TypedDevs/bashunit@3faa30c82fd78a3fb566e6425dad2f8c5453dff1 # 0.54.0
+
+      - name: Run unit tests
+        run: bashunit tests/
 
   golangci:
     name: golangci-lint
@@ -41,6 +78,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -57,6 +96,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -73,6 +114,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run Trivy filesystem scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -84,11 +127,14 @@ jobs:
   docker-lint:
     name: Docker Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint Dockerfile with hadolint
-        run: docker run --rm -i hadolint/hadolint < ./docker/Dockerfile || true
+        run: docker run --rm -i hadolint/hadolint < ./docker/Dockerfile
 
       - name: Prepare mock environment for Compose validation
         run: |

@@ -10,6 +10,8 @@ COMPONENTS_NAME="main"
 ARCHITECTURES_NAME="amd64 arm64"
 DESCRIPTION_NAME="CrowdSec Cloudflare List Bouncer APT Repository"
 KEEP_COUNT=50
+REPO_GNUPGHOME=""
+REPO_APT_CONF=""
 
 die() {
   local message
@@ -26,7 +28,43 @@ usage() {
 }
 
 cleanup() {
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM ERR
+  case "${REPO_APT_CONF:-}" in
+  "")
+    ;;
+  *)
+    rm -f -- "${REPO_APT_CONF}"
+    REPO_APT_CONF=""
+    ;;
+  esac
+  case "${REPO_GNUPGHOME:-}" in
+  "")
+    ;;
+  *)
+    case "$(has_command gpgconf)" in
+    yes)
+      GNUPGHOME="${REPO_GNUPGHOME}" gpgconf --kill all >/dev/null 2>&1 || true
+      ;;
+    *)
+      ;;
+    esac
+    rm -rf -- "${REPO_GNUPGHOME}"
+    REPO_GNUPGHOME=""
+    ;;
+  esac
+}
+
+abspath() {
+  local raw_path
+  raw_path="${1}"
+  case "${raw_path}" in
+  /*)
+    printf "%s" "${raw_path}"
+    ;;
+  *)
+    printf "%s/%s" "${PWD}" "${raw_path}"
+    ;;
+  esac
 }
 
 has_command() {
@@ -58,17 +96,18 @@ check_dependencies() {
   test -z "${missing}" || die "Missing required commands: ${missing}"
 }
 
-import_gpg_key() {
-  test -n "${GPG_PRIVATE_KEY:-}" || die "GPG_PRIVATE_KEY environment variable is required"
+setup_gpg_home() {
+  REPO_GNUPGHOME="$(mktemp -d)" || die "Failed to create temporary GPG directory"
+  REPO_GNUPGHOME="$(abspath "${REPO_GNUPGHOME}")"
+  chmod 0700 "${REPO_GNUPGHOME}"
+  export GNUPGHOME="${REPO_GNUPGHOME}"
+  trap cleanup EXIT INT TERM ERR
+}
 
-  case "${GPG_PASSPHRASE:-}" in
-  "")
-    printf "%s\n" "${GPG_PRIVATE_KEY}" | gpg --batch --import >/dev/null 2>&1 || die "Failed to import GPG private key"
-    ;;
-  *)
-    printf "%s\n" "${GPG_PRIVATE_KEY}" | gpg --batch --pinentry-mode loopback --passphrase "${GPG_PASSPHRASE}" --import >/dev/null 2>&1 || die "Failed to import GPG private key"
-    ;;
-  esac
+import_gpg_key() {
+  test -n "${GPG_PRIVATE_KEY:+yes}" || die "GPG_PRIVATE_KEY environment variable is required"
+  export GPG_PRIVATE_KEY
+  printenv GPG_PRIVATE_KEY | gpg --batch --import >/dev/null 2>&1 || die "Failed to import GPG private key"
 }
 
 sign_detached() {
@@ -77,14 +116,7 @@ sign_detached() {
   source_file="${1}"
   target_sig="${2}"
 
-  case "${GPG_PASSPHRASE:-}" in
-  "")
-    gpg --batch --yes --armor --detach-sign --output "${target_sig}" "${source_file}" || die "Failed to create detached signature for ${source_file}"
-    ;;
-  *)
-    gpg --batch --yes --pinentry-mode loopback --passphrase "${GPG_PASSPHRASE}" --armor --detach-sign --output "${target_sig}" "${source_file}" || die "Failed to create detached signature for ${source_file}"
-    ;;
-  esac
+  gpg --batch --yes --armor --detach-sign --output "${target_sig}" "${source_file}" || die "Failed to create detached signature for ${source_file}"
 }
 
 sign_clearsign() {
@@ -93,14 +125,7 @@ sign_clearsign() {
   source_file="${1}"
   target_sig="${2}"
 
-  case "${GPG_PASSPHRASE:-}" in
-  "")
-    gpg --batch --yes --clearsign --output "${target_sig}" "${source_file}" || die "Failed to create clearsigned signature for ${source_file}"
-    ;;
-  *)
-    gpg --batch --yes --pinentry-mode loopback --passphrase "${GPG_PASSPHRASE}" --clearsign --output "${target_sig}" "${source_file}" || die "Failed to create clearsigned signature for ${source_file}"
-    ;;
-  esac
+  gpg --batch --yes --clearsign --output "${target_sig}" "${source_file}" || die "Failed to create clearsigned signature for ${source_file}"
 }
 
 rotate_packages() {
@@ -117,8 +142,37 @@ rotate_packages() {
     ;;
   *)
     printf "%s\n" "${files_to_delete}" | while IFS= read -r file_path; do
-      test -z "${file_path}" || rm -f "${file_path}"
+      test -z "${file_path}" || rm -f -- "${file_path}"
     done
+    ;;
+  esac
+}
+
+copy_packages() {
+  local source_dir
+  local target_dir
+  local extension
+  local require_non_empty
+  source_dir="${1}"
+  target_dir="${2}"
+  extension="${3}"
+  require_non_empty="${4}"
+
+  local count
+  local pkg_file
+  count=0
+  for pkg_file in "${source_dir}"/*."${extension}"; do
+    if test -f "${pkg_file}" && ! test -L "${pkg_file}"; then
+      cp -- "${pkg_file}" "${target_dir}/" || die "Failed to copy package: ${pkg_file}"
+      count=$((count + 1))
+    fi
+  done
+
+  case "${require_non_empty}:${count}" in
+  yes:0)
+    die "No .${extension} packages found in: ${source_dir}"
+    ;;
+  *)
     ;;
   esac
 }
@@ -141,7 +195,7 @@ generate_deb_repo() {
   *)
     case "$(test -d "${existing_repo_dir}/deb/pool/main" && printf "yes" || printf "no")" in
     yes)
-      find "${existing_repo_dir}/deb/pool/main" -maxdepth 1 -type f -name "*.deb" -exec cp {} "${pool_dir}/" \; 2>/dev/null || true
+      copy_packages "${existing_repo_dir}/deb/pool/main" "${pool_dir}" "deb" "no"
       ;;
     *)
       ;;
@@ -149,7 +203,7 @@ generate_deb_repo() {
     ;;
   esac
 
-  find "${new_packages_dir}" -maxdepth 1 -type f -name "*.deb" -exec cp {} "${pool_dir}/" \; 2>/dev/null || true
+  copy_packages "${new_packages_dir}" "${pool_dir}" "deb" "yes"
 
   rotate_packages "${pool_dir}" "*_amd64.deb"
   rotate_packages "${pool_dir}" "*_arm64.deb"
@@ -161,14 +215,14 @@ generate_deb_repo() {
     local binary_dir
     binary_dir="${deb_root}/dists/${SUITE_NAME}/${COMPONENTS_NAME}/binary-${arch}"
     mkdir -p "${binary_dir}"
-    (cd "${deb_root}" && dpkg-scanpackages --arch "${arch}" pool/main /dev/null >"${binary_dir}/Packages") || die "Failed to scan deb packages for ${arch}"
+    (cd "${deb_root}" && dpkg-scanpackages -m --arch "${arch}" pool/main /dev/null) >"${binary_dir}/Packages" || die "Failed to scan deb packages for ${arch}"
     gzip -9nc "${binary_dir}/Packages" >"${binary_dir}/Packages.gz" || die "Failed to compress Packages index for ${arch}"
   done
 
   local dist_dir
   dist_dir="${deb_root}/dists/${SUITE_NAME}"
-  local config_file
-  config_file="${dist_dir}/apt-ftparchive.conf"
+  REPO_APT_CONF="$(mktemp)" || die "Failed to create temporary apt-ftparchive config"
+  REPO_APT_CONF="$(abspath "${REPO_APT_CONF}")"
 
   printf "APT::FTPArchive::Release::Origin \"%s\";\nAPT::FTPArchive::Release::Label \"%s\";\nAPT::FTPArchive::Release::Suite \"%s\";\nAPT::FTPArchive::Release::Codename \"%s\";\nAPT::FTPArchive::Release::Architectures \"%s\";\nAPT::FTPArchive::Release::Components \"%s\";\nAPT::FTPArchive::Release::Description \"%s\";\n" \
     "${ORIGIN_NAME}" \
@@ -177,10 +231,11 @@ generate_deb_repo() {
     "${CODENAME_NAME}" \
     "${ARCHITECTURES_NAME}" \
     "${COMPONENTS_NAME}" \
-    "${DESCRIPTION_NAME}" >"${config_file}"
+    "${DESCRIPTION_NAME}" >"${REPO_APT_CONF}"
 
-  (cd "${dist_dir}" && apt-ftparchive -c "${config_file}" release . >Release) || die "Failed to generate Release file"
-  rm -f "${config_file}"
+  (cd "${dist_dir}" && apt-ftparchive -c "${REPO_APT_CONF}" release . >Release) || die "Failed to generate Release file"
+  rm -f -- "${REPO_APT_CONF}"
+  REPO_APT_CONF=""
 
   sign_detached "${dist_dir}/Release" "${dist_dir}/Release.gpg"
   sign_clearsign "${dist_dir}/Release" "${dist_dir}/InRelease"
@@ -204,7 +259,7 @@ generate_rpm_repo() {
   *)
     case "$(test -d "${existing_repo_dir}/rpm" && printf "yes" || printf "no")" in
     yes)
-      find "${existing_repo_dir}/rpm" -maxdepth 1 -type f -name "*.rpm" -exec cp {} "${rpm_dir}/" \; 2>/dev/null || true
+      copy_packages "${existing_repo_dir}/rpm" "${rpm_dir}" "rpm" "no"
       ;;
     *)
       ;;
@@ -212,7 +267,7 @@ generate_rpm_repo() {
     ;;
   esac
 
-  find "${new_packages_dir}" -maxdepth 1 -type f -name "*.rpm" -exec cp {} "${rpm_dir}/" \; 2>/dev/null || true
+  copy_packages "${new_packages_dir}" "${rpm_dir}" "rpm" "yes"
 
   rotate_packages "${rpm_dir}" "*.x86_64.rpm"
   rotate_packages "${rpm_dir}" "*.aarch64.rpm"
@@ -260,6 +315,7 @@ main() {
   mkdir -p "${output_dir}"
 
   check_dependencies
+  setup_gpg_home
   import_gpg_key
 
   generate_deb_repo "${new_packages_dir}" "${output_dir}" "${existing_repo_dir}"
@@ -271,7 +327,7 @@ main() {
 
 case "${BASH_SOURCE[0]}" in
 "${0}" | "${BASH_SOURCE_OVERRIDE:-}")
-  trap cleanup EXIT INT TERM
+  trap cleanup EXIT INT TERM ERR
   main "$@"
   ;;
 *)

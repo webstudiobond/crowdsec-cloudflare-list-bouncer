@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
 name: "crowdsec-cloudflare-list-bouncer"
 arch: "${ARCH}"
 platform: "linux"
@@ -8,6 +9,10 @@ maintainer: "underhax <https://github.com/underhax>"
 description: "CrowdSec bouncer syncing LAPI decisions to Cloudflare IP Lists"
 homepage: "https://github.com/webstudiobond/crowdsec-cloudflare-list-bouncer"
 license: "MIT"
+
+depends:
+  - systemd
+  - ca-certificates
 
 contents:
   - src: ./crowdsec-cloudflare-list-bouncer
