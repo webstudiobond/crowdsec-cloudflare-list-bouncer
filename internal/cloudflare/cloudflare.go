@@ -1,6 +1,5 @@
-// Package cloudflare provides an API v4 client for managing Cloudflare
-// Account-level Rules Lists with batching, asynchronous operation tracking,
-// and resilience against rate limits.
+// Package cloudflare provides an API v4 client for Cloudflare Account-level
+// Rules Lists with batching, operation polling, and rate-limit handling.
 package cloudflare
 
 import (
@@ -28,9 +27,8 @@ const (
 	userAgent            = "crowdsec-cloudflare-list-bouncer"
 )
 
-// APIResponse encapsulates the standard Cloudflare v4 envelope structure.
-// Messages is kept as raw JSON because Cloudflare emits it as strings on some
-// endpoints and as objects on others, and nothing in this client depends on it.
+// APIResponse encapsulates the Cloudflare v4 envelope. Messages stays raw JSON
+// because Cloudflare emits either strings or objects depending on the endpoint.
 type APIResponse[T any] struct {
 	Result     T              `json:"result"`
 	ResultInfo ResultInfo     `json:"result_info"`

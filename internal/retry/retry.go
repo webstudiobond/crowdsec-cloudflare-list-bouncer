@@ -1,7 +1,5 @@
-// Package retry provides exponential backoff execution with cryptographically secure
-// jitter for resilient network operations against rate-limited and transient APIs.
-// Server-requested delays advertised through Delayed are honored verbatim,
-// so rate-limited peers are never polled earlier than they asked for.
+// Package retry provides exponential backoff with jitter while honoring
+// server-requested delays advertised through Delayed verbatim.
 package retry
 
 import (
@@ -19,9 +17,8 @@ type Retryable interface {
 	IsRetryable() bool
 }
 
-// Delayed is implemented by errors that carry a server-requested minimum delay,
-// such as an HTTP Retry-After header. Do treats the reported delay as a lower bound:
-// it is never reduced by jitter, only capped by maxDelay.
+// Delayed is implemented by errors carrying a server-requested minimum delay
+// (such as Retry-After), applied without jitter and capped by maxDelay.
 type Delayed interface {
 	error
 	RetryAfter() time.Duration
@@ -34,10 +31,8 @@ func defaultRandRead(b []byte) error {
 
 var randRead = defaultRandRead
 
-// Do executes an operation repeatedly until it succeeds, exceeds maxAttempts,
-// encounters a non-retryable error, or observes context cancellation.
-// A retryable error implementing Delayed replaces the jittered backoff
-// with the server-requested delay, capped by maxDelay.
+// Do retries fn until it succeeds, exhausts maxAttempts, hits a non-retryable
+// error, or cancels; Delayed errors replace jittered backoff up to maxDelay.
 func Do(ctx context.Context, maxAttempts int, baseDelay, maxDelay time.Duration, fn func(ctx context.Context) error) error {
 	if maxAttempts <= 0 {
 		maxAttempts = 1

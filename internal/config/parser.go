@@ -1,5 +1,3 @@
-// Package config provides configuration parsing, expansion, and validation
-// for the CrowdSec Cloudflare list bouncer daemon.
 package config
 
 import (

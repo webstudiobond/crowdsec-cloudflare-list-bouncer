@@ -13,13 +13,11 @@ import (
 	"unicode/utf8"
 )
 
-// CodeRateLimited is reported with HTTP 429 once the account exhausts its list
-// modification quota. The quota is account-wide and can last up to a day, so
-// the only sensible response is a cooldown rather than another attempt.
-const CodeRateLimited = 10040
-
-// CodeExpiredCursor marks a pagination cursor that Cloudflare no longer accepts.
-const CodeExpiredCursor = 10027
+// Cloudflare API error codes handled specially by retry and pagination logic.
+const (
+	CodeRateLimited   = 10040
+	CodeExpiredCursor = 10027
+)
 
 const (
 	maxInlineRetryAfter   = 30 * time.Second
@@ -28,19 +26,13 @@ const (
 	maxErrorBodyBytes     = 4 * 1024
 )
 
-// ErrListNotFound indicates that the configured Cloudflare list ID does not exist.
-var ErrListNotFound = errors.New("cloudflare list not found")
-
-// ErrOperationFailed signals that Cloudflare finished a bulk operation unsuccessfully.
-var ErrOperationFailed = errors.New("cloudflare bulk operation failed")
-
-// ErrOperationTimeout signals that a bulk operation did not reach a terminal
-// status within the client's wait budget; the operation may still complete later.
-var ErrOperationTimeout = errors.New("cloudflare bulk operation timed out")
-
-// ErrPagination signals that a paginated listing could not be completed reliably,
-// either because Cloudflare repeated a cursor or exceeded the page budget.
-var ErrPagination = errors.New("cloudflare pagination aborted")
+// Sentinel errors returned for Cloudflare list, bulk operation, and pagination failures.
+var (
+	ErrListNotFound     = errors.New("cloudflare list not found")
+	ErrOperationFailed  = errors.New("cloudflare bulk operation failed")
+	ErrOperationTimeout = errors.New("cloudflare bulk operation timed out")
+	ErrPagination       = errors.New("cloudflare pagination aborted")
+)
 
 // APIError represents an error entry returned in the Cloudflare response envelope.
 type APIError struct {
@@ -80,9 +72,8 @@ func (e *ResponseError) Error() string {
 	return b.String()
 }
 
-// IsRetryable reports whether the request may be repeated inline. Quota
-// rejections and server-requested waits longer than the inline budget are
-// excluded, so callers can arm a cooldown instead of hammering the API.
+// IsRetryable reports whether a request may be retried inline, excluding quota
+// rejections (10040) and long waits so callers can arm a cooldown instead.
 func (e *ResponseError) IsRetryable() bool {
 	if e.HasCode(CodeRateLimited) || e.retryAfter > maxInlineRetryAfter {
 		return false

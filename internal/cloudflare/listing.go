@@ -44,10 +44,8 @@ func (c *Client) ListItems(ctx context.Context, accountID, listID string) ([]Lis
 	return items, nil
 }
 
-// FindItemByIP searches the list for the item whose IP equals the given value
-// exactly. Cloudflare matches the search term by prefix, so every candidate is
-// verified through netip and a non-exact hit is never returned, which prevents
-// deleting a neighbouring address such as 192.0.2.40 when 192.0.2.4 was requested.
+// FindItemByIP returns the item matching ip exactly via netip, preventing
+// Cloudflare's prefix search from deleting a neighbouring address.
 func (c *Client) FindItemByIP(ctx context.Context, accountID, listID, ip string) (ListItem, bool, error) {
 	target, ok := canonicalIP(ip)
 	if !ok {

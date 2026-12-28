@@ -75,10 +75,8 @@ type Client struct {
 	maxResponseBodyBytes int64
 }
 
-// NewClient constructs a Client configured with base URL, authentication key,
-// release version, allowed origins filter, response body size limit, and custom transport options.
-// Providing allowed origins instructs the LAPI stream endpoint to filter decisions at the source,
-// while maxResponseBodyBytes bounds response memory consumption to protect against memory exhaustion.
+// NewClient constructs a LAPI client; origins filters decisions at the source
+// and maxBodyBytes caps response memory usage to prevent exhaustion.
 func NewClient(baseURL, apiKey, version string, origins []string, maxBodyBytes int64, customClient *http.Client) *Client {
 	normalizedURL := baseURL
 	if !strings.HasSuffix(normalizedURL, "/") {

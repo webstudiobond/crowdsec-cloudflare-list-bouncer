@@ -32,9 +32,8 @@ type DeleteItemsPayload struct {
 	Items []DeleteItemEntry `json:"items"`
 }
 
-// AddItems pushes IP items to the specified Cloudflare account list in batches,
-// waiting for each asynchronous bulk operation to finish so that consecutive
-// mutations never trip Cloudflare's one-pending-operation lock.
+// AddItems uploads items in batches and waits for each bulk operation so
+// consecutive writes do not hit Cloudflare's one-pending-operation lock.
 func (c *Client) AddItems(ctx context.Context, accountID, listID string, items []ItemPayload) error {
 	if len(items) == 0 {
 		return nil
@@ -50,9 +49,8 @@ func (c *Client) AddItems(ctx context.Context, accountID, listID string, items [
 	return nil
 }
 
-// DeleteItems removes items from the target list in batches of item UUIDs.
-// Empty and repeated identifiers are dropped before batching, because a single
-// duplicate makes Cloudflare reject the whole request.
+// DeleteItems removes UUIDs in batches after dropping blanks and duplicates,
+// since a single duplicate causes Cloudflare to reject the whole request.
 func (c *Client) DeleteItems(ctx context.Context, accountID, listID string, itemIDs []string) error {
 	uniqueIDs := dedupeItemIDs(itemIDs)
 	if len(uniqueIDs) == 0 {
