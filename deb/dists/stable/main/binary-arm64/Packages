@@ -210,3 +210,19 @@ Priority: optional
 Homepage: https://github.com/webstudiobond/crowdsec-cloudflare-list-bouncer
 Description: CrowdSec bouncer syncing LAPI decisions to Cloudflare IP Lists
 
+Package: crowdsec-cloudflare-list-bouncer
+Version: 0.7.0
+Architecture: arm64
+Maintainer: underhax <https://github.com/underhax>
+Installed-Size: 6470
+Depends: systemd, ca-certificates
+Filename: pool/main/crowdsec-cloudflare-list-bouncer_0.7.0_arm64.deb
+Size: 2772252
+MD5sum: 9d1c756d943719709d7b02d067ab05ff
+SHA1: f1ee0e45e6abdb0ecc5a73f86c3cee131a76ec88
+SHA256: 6567323023370408b3828e31cacf4e150c78a47aff921853162d3e9636f4441b
+Section: net
+Priority: optional
+Homepage: https://github.com/webstudiobond/crowdsec-cloudflare-list-bouncer
+Description: CrowdSec bouncer syncing LAPI decisions to Cloudflare IP Lists
+
