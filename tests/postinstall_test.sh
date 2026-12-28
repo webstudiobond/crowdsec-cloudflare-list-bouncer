@@ -79,6 +79,7 @@ test_postinstall_first_install_reloads_without_touching_service() {
   assert_successful_code
   assert_file_contains "${log}" "daemon-reload"
   assert_file_not_contains "${log}" "is-active"
+  assert_file_not_contains "${log}" "is-enabled"
   assert_file_not_contains "${log}" "restart"
   assert_file_not_contains "${log}" "enable"
   rm -rf "${tmp_run}" "${log}"
@@ -106,6 +107,37 @@ test_postinstall_upgrade_restarts_running_service() {
   rm -rf "${tmp_run}" "${log}"
 }
 
+test_postinstall_upgrade_restarts_enabled_stopped_service() {
+  local tmp_run
+  local log
+  tmp_run="$(mktemp -d)"
+  log="$(mktemp)"
+  (
+    systemctl() {
+      printf '%s\n' "$*" >>"${log}"
+      case "${1:-}" in
+      is-active)
+        return 3
+        ;;
+      is-enabled)
+        return 0
+        ;;
+      *)
+        return 0
+        ;;
+      esac
+    }
+    SYSTEMD_RUN_DIR="${tmp_run}" main configure 1.0.0
+    systemctl >/dev/null
+  )
+  assert_successful_code
+  assert_file_contains "${log}" "is-active --quiet crowdsec-cloudflare-list-bouncer.service"
+  assert_file_contains "${log}" "is-enabled --quiet crowdsec-cloudflare-list-bouncer.service"
+  assert_file_contains "${log}" "restart crowdsec-cloudflare-list-bouncer.service"
+  assert_file_not_contains "${log}" "enable crowdsec-cloudflare-list-bouncer.service"
+  rm -rf "${tmp_run}" "${log}"
+}
+
 test_postinstall_upgrade_leaves_stopped_service_alone() {
   local tmp_run
   local log
@@ -118,6 +150,9 @@ test_postinstall_upgrade_leaves_stopped_service_alone() {
       is-active)
         return 3
         ;;
+      is-enabled)
+        return 1
+        ;;
       *)
         return 0
         ;;
@@ -128,6 +163,7 @@ test_postinstall_upgrade_leaves_stopped_service_alone() {
   )
   assert_successful_code
   assert_file_contains "${log}" "is-active --quiet crowdsec-cloudflare-list-bouncer.service"
+  assert_file_contains "${log}" "is-enabled --quiet crowdsec-cloudflare-list-bouncer.service"
   assert_file_not_contains "${log}" "restart"
   assert_file_not_contains "${log}" "stop"
   rm -rf "${tmp_run}" "${log}"

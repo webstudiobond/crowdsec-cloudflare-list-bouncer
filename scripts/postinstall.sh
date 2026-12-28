@@ -22,7 +22,7 @@ usage() {
   printf "Options:\n"
   printf "  -h, --help    Display usage instructions\n"
   printf "Actions:\n"
-  printf "  configure     Reload systemd; restart the service when it replaced an older version\n"
+  printf "  configure     Reload systemd; restart the service on upgrade when active or enabled\n"
   printf "  abort-*       Reload systemd and leave the service untouched\n"
   printf "Nothing is enabled or started after the first installation: the administrator\n"
   printf "enables crowdsec-cloudflare-list-bouncer.service after writing the configuration.\n"
@@ -49,7 +49,7 @@ sync_systemd() {
     systemctl daemon-reload >/dev/null 2>&1 || warn "systemd could not reload its units"
     case "${restart_daemon}" in
     yes)
-      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null || systemctl is-enabled --quiet "${SERVICE_NAME}" 2>/dev/null; then
         systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || warn "${SERVICE_NAME} could not be restarted"
       fi
       ;;
