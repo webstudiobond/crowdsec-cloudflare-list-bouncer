@@ -4,6 +4,9 @@ shopt -s inherit_errexit
 
 REPO="webstudiobond/crowdsec-cloudflare-list-bouncer"
 BIN_NAME="crowdsec-cloudflare-list-bouncer"
+BIN_PATH="/usr/bin/${BIN_NAME}"
+CURL_CONNECT_TIMEOUT=10
+CURL_MAX_TIME=120
 INSTALL_TMP_DIR=""
 
 die() {
@@ -61,6 +64,24 @@ check_privileges() {
   esac
 }
 
+detect_sha256_cmd() {
+  case "$(has_command sha256sum)" in
+  yes)
+    printf "sha256sum"
+    ;;
+  *)
+    case "$(has_command shasum)" in
+    yes)
+      printf "shasum"
+      ;;
+    *)
+      printf "none"
+      ;;
+    esac
+    ;;
+  esac
+}
+
 check_dependencies() {
   local missing
   missing=""
@@ -74,25 +95,8 @@ check_dependencies() {
     esac
   done
 
-  local has_shasum
-  has_shasum="no"
-  case "$(has_command sha256sum)" in
-  yes)
-    has_shasum="yes"
-    ;;
-  *)
-    case "$(has_command shasum)" in
-    yes)
-      has_shasum="yes"
-      ;;
-    *)
-      ;;
-    esac
-    ;;
-  esac
-
-  case "${has_shasum}" in
-  no)
+  case "$(detect_sha256_cmd)" in
+  none)
     missing="${missing}${missing:+ }sha256sum/shasum"
     ;;
   *)
@@ -173,6 +177,17 @@ get_current_version() {
     current_version="$("${BIN_NAME}" -v 2>&1 | awk '{print $NF}' || true)"
     ;;
   *)
+    case "$(test -f "${BIN_PATH}" && printf "yes" || printf "no")" in
+    yes)
+      local raw_output
+      set +e
+      raw_output="$(run_privileged "${BIN_PATH}" -v 2>&1)"
+      set -e
+      current_version="$(printf "%s\n" "${raw_output}" | awk '{print $NF}')"
+      ;;
+    *)
+      ;;
+    esac
     ;;
   esac
   test -n "${current_version}" || current_version="none"
@@ -194,21 +209,7 @@ verify_checksum() {
   esac
 
   local hasher
-  hasher="none"
-  case "$(has_command sha256sum)" in
-  yes)
-    hasher="sha256sum"
-    ;;
-  *)
-    case "$(has_command shasum)" in
-    yes)
-      hasher="shasum"
-      ;;
-    *)
-      ;;
-    esac
-    ;;
-  esac
+  hasher="$(detect_sha256_cmd)"
 
   case "${hasher}" in
   sha256sum)
@@ -272,7 +273,7 @@ main() {
   printf "Detected architecture: %s, package format: %s\n" "${arch}" "${pkg_format}"
 
   local release_json
-  release_json="$(curl --proto '=https' --tlsv1.2 -fSs "https://api.github.com/repos/${REPO}/releases/latest" || die "Failed to query GitHub Releases API")"
+  release_json="$(curl --proto '=https' --tlsv1.2 --connect-timeout "${CURL_CONNECT_TIMEOUT}" --max-time "${CURL_MAX_TIME}" -fSs "https://api.github.com/repos/${REPO}/releases/latest" || die "Failed to query GitHub Releases API")"
 
   local latest_version
   latest_version="$(printf "%s" "${release_json}" | jq -r '.tag_name // empty' || true)"
@@ -337,7 +338,7 @@ main() {
   target_path="${INSTALL_TMP_DIR}/${asset_name}"
 
   printf "Downloading %s...\n" "${asset_name}"
-  curl --proto '=https' --tlsv1.2 -fSsL "${download_url}" -o "${target_path}" || die "Failed to download ${asset_name}"
+  curl --proto '=https' --tlsv1.2 --connect-timeout "${CURL_CONNECT_TIMEOUT}" --max-time "${CURL_MAX_TIME}" -fSsL "${download_url}" -o "${target_path}" || die "Failed to download ${asset_name}"
 
   printf "Verifying SHA256 checksum...\n"
   verify_checksum "${target_path}" "${expected_hash}"

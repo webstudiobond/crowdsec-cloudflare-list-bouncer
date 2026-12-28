@@ -224,13 +224,88 @@ test_install_get_current_version_installed() {
 test_install_get_current_version_none() {
   local result
   result="$(
+    BIN_PATH="/nonexistent/${BIN_NAME}"
     has_command() {
       printf "no"
     }
     get_current_version
     has_command none >/dev/null
+    test -f "${BIN_PATH}" || true
   )"
   assert_equals "none" "${result}"
+}
+
+test_install_get_current_version_privileged_fallback() {
+  local temp_bin
+  temp_bin="$(mktemp)"
+  local result
+  result="$(
+    BIN_PATH="${temp_bin}"
+    has_command() {
+      printf "no"
+    }
+    run_privileged() {
+      case "$1:$2" in
+      "${temp_bin}:-v")
+        printf "crowdsec-cloudflare-list-bouncer v1.2.3\n"
+        ;;
+      *)
+        return 1
+        ;;
+      esac
+    }
+    get_current_version
+    has_command "${BIN_NAME}" >/dev/null
+    run_privileged "${BIN_PATH}" -v >/dev/null
+  )"
+  rm -f -- "${temp_bin}"
+  assert_equals "v1.2.3" "${result}"
+}
+
+test_install_detect_sha256_cmd() {
+  local result_sha256
+  result_sha256="$(
+    has_command() {
+      case "$1" in
+      sha256sum)
+        printf "yes"
+        ;;
+      *)
+        printf "no"
+        ;;
+      esac
+    }
+    detect_sha256_cmd
+    has_command sha256sum >/dev/null
+  )"
+  assert_equals "sha256sum" "${result_sha256}"
+
+  local result_shasum
+  result_shasum="$(
+    has_command() {
+      case "$1" in
+      shasum)
+        printf "yes"
+        ;;
+      *)
+        printf "no"
+        ;;
+      esac
+    }
+    detect_sha256_cmd
+    has_command shasum >/dev/null
+  )"
+  assert_equals "shasum" "${result_shasum}"
+
+  local result_none
+  result_none="$(
+    has_command() {
+      printf "no"
+    }
+    detect_sha256_cmd
+    has_command none >/dev/null
+  )"
+  assert_equals "none" "${result_none}"
 }
 
 test_install_verify_checksum_empty() {
@@ -963,6 +1038,63 @@ test_install_main_unsupported_package_format() {
   exit_code=$?
   set -e
   assert_equals "1" "${exit_code}"
+}
+
+test_install_curl_timeouts_passed() {
+  local log_file
+  log_file="$(mktemp)"
+  (
+    check_dependencies() {
+      return 0
+    }
+    detect_arch() {
+      printf "amd64"
+    }
+    detect_package_format() {
+      printf "deb"
+    }
+    get_current_version() {
+      printf "none"
+    }
+    curl() {
+      printf "%s\n" "$*" >>"${log_file}"
+      case "$*" in
+      *" -o "*)
+        local out_path
+        out_path="${*: -1}"
+        touch "${out_path}"
+        ;;
+      *)
+        printf '{"tag_name":"v1.0.0","assets":[{"name":"bouncer_amd64.deb","browser_download_url":"https://example.com/test.deb","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}'
+        ;;
+      esac
+    }
+    verify_checksum() {
+      return 0
+    }
+    run_privileged() {
+      return 0
+    }
+    main
+    check_dependencies >/dev/null
+    detect_arch >/dev/null
+    detect_package_format >/dev/null
+    get_current_version >/dev/null
+    curl "" >/dev/null
+    verify_checksum "" "" >/dev/null
+    run_privileged true >/dev/null
+  )
+  assert_successful_code
+  local lines
+  lines="$(wc -l <"${log_file}" | tr -d ' ')"
+  assert_equals "3" "${lines}"
+  local first_line
+  first_line="$(sed -n '1p' "${log_file}")"
+  local second_line
+  second_line="$(sed -n '2p' "${log_file}")"
+  rm -f -- "${log_file}"
+  assert_contains "--connect-timeout 10 --max-time 120" "${first_line}"
+  assert_contains "--connect-timeout 10 --max-time 120" "${second_line}"
 }
 
 test_install_direct_invocation_block() {
