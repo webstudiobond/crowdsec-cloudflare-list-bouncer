@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/httputil"
 	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/retry"
 )
 
@@ -75,5 +76,5 @@ func operationError(operation BulkOperation) string {
 	if operation.Error == "" {
 		return "no error details reported"
 	}
-	return truncateErrorText(operation.Error)
+	return httputil.TruncateText(operation.Error, maxErrorBodyBytes)
 }

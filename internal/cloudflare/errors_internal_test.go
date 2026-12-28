@@ -6,47 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
-
-func TestParseRetryAfter(t *testing.T) {
-	reference := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
-
-	tests := []struct {
-		name  string
-		value string
-		want  time.Duration
-	}{
-		{name: "empty header", value: "", want: 0},
-		{name: "whitespace only", value: "   ", want: 0},
-		{name: "delta-seconds", value: "5", want: 5 * time.Second},
-		{name: "delta-seconds with padding", value: " 5 ", want: 5 * time.Second},
-		{name: "zero delta-seconds", value: "0", want: 0},
-		{name: "negative delta-seconds", value: "-3", want: 0},
-		{name: "negative overflowing delta-seconds", value: "-99999999999999999999", want: 0},
-		{name: "decimal seconds is ignored", value: "1.5", want: 0},
-		{name: "overflowing delta-seconds is capped", value: "99999999999999999999", want: 24 * time.Hour},
-		{name: "max int64 delta-seconds is capped", value: "9223372036854775807", want: 24 * time.Hour},
-		{name: "delta-seconds above the cap is capped", value: "90000", want: 24 * time.Hour},
-		{name: "delta-seconds just below the cap", value: "86399", want: 86399 * time.Second},
-		{name: "http-date in the future", value: "Sat, 01 Jan 2000 00:01:30 GMT", want: 90 * time.Second},
-		{name: "rfc850 http-date in the future", value: reference.Add(time.Minute).Format(time.RFC850), want: time.Minute},
-		{name: "ansic http-date in the future", value: reference.Add(time.Minute).Format(time.ANSIC), want: time.Minute},
-		{name: "http-date in the past", value: "Fri, 31 Dec 1999 23:59:59 GMT", want: 0},
-		{name: "http-date equal to now", value: reference.Format(http.TimeFormat), want: 0},
-		{name: "far-future http-date is capped", value: "Mon, 01 Jan 2900 00:00:00 GMT", want: 24 * time.Hour},
-		{name: "garbage", value: "soon", want: 0},
-		{name: "mixed garbage", value: "5 seconds", want: 0},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseRetryAfter(tc.value, reference); got != tc.want {
-				t.Fatalf("parseRetryAfter(%q) = %v, want %v", tc.value, got, tc.want)
-			}
-		})
-	}
-}
 
 func TestIsExpiredCursor(t *testing.T) {
 	tests := []struct {
@@ -177,50 +137,6 @@ func TestResponseError_ErrorIncludesRetryAfter(t *testing.T) {
 	}
 }
 
-func TestTruncateErrorText(t *testing.T) {
-	tests := []struct {
-		name string
-		text string
-		want int
-	}{
-		{
-			name: "short text is kept verbatim",
-			text: "upstream failure",
-			want: len("upstream failure"),
-		},
-		{
-			name: "ascii text is cut at the limit",
-			text: strings.Repeat("a", maxErrorBodyBytes+50),
-			want: maxErrorBodyBytes,
-		},
-		{
-			name: "two byte runes are not split",
-			text: strings.Repeat("ж", maxErrorBodyBytes),
-			want: maxErrorBodyBytes,
-		},
-		{
-			name: "three byte runes are not split",
-			text: strings.Repeat("€", maxErrorBodyBytes),
-			want: maxErrorBodyBytes - 1,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := truncateErrorText(tc.text)
-			if len(got) != tc.want {
-				t.Fatalf("len = %d, want %d", len(got), tc.want)
-			}
-			if !utf8.ValidString(got) {
-				t.Fatalf("truncated text is not valid UTF-8: %q", got)
-			}
-			if !strings.HasPrefix(tc.text, got) {
-				t.Fatalf("truncated text is not a prefix of the original: %q", got)
-			}
-		})
-	}
-}
-
 func TestNewResponseError(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -315,18 +231,5 @@ func TestNewResponseError(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestResponseReferenceTime(t *testing.T) {
-	dated := &http.Response{Header: http.Header{"Date": {"Sat, 01 Jan 2000 00:00:00 GMT"}}}
-	want := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
-	if got := responseReferenceTime(dated); !got.Equal(want) {
-		t.Fatalf("responseReferenceTime() = %v, want the Date header %v", got, want)
-	}
-
-	undated := &http.Response{Header: make(http.Header)}
-	if got := responseReferenceTime(undated); got.After(time.Now()) {
-		t.Fatalf("responseReferenceTime() = %v, want the current time", got)
 	}
 }

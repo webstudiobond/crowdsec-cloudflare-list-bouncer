@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/httputil"
 )
 
 // Cloudflare API error codes handled specially by retry and pagination logic.
@@ -22,8 +22,7 @@ const (
 const (
 	maxInlineRetryAfter   = 30 * time.Second
 	maxRecordedRetryAfter = 24 * time.Hour
-	maxRetryAfterSeconds  = int64(maxRecordedRetryAfter / time.Second)
-	maxErrorBodyBytes     = 4 * 1024
+	maxErrorBodyBytes     = httputil.MaxErrorBodyBytes
 )
 
 // Sentinel errors returned for Cloudflare list, bulk operation, and pagination failures.
@@ -97,59 +96,20 @@ func (e *ResponseError) HasCode(code int) bool {
 func newResponseError(resp *http.Response, body []byte) *ResponseError {
 	responseErr := &ResponseError{
 		StatusCode: resp.StatusCode,
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), responseReferenceTime(resp)),
+		retryAfter: httputil.ParseRetryAfter(resp, maxRecordedRetryAfter),
 	}
 
 	var errEnvelope APIResponse[jsontext.Value]
 	if err := json.Unmarshal(body, &errEnvelope); err == nil && len(errEnvelope.Errors) > 0 {
 		for i := range errEnvelope.Errors {
-			errEnvelope.Errors[i].Message = truncateErrorText(errEnvelope.Errors[i].Message)
+			errEnvelope.Errors[i].Message = httputil.TruncateText(errEnvelope.Errors[i].Message, maxErrorBodyBytes)
 		}
 		responseErr.Errors = errEnvelope.Errors
 		return responseErr
 	}
 
-	responseErr.Message = truncateErrorText(strings.TrimSpace(string(body)))
+	responseErr.Message = httputil.TruncateText(strings.TrimSpace(string(body)), maxErrorBodyBytes)
 	return responseErr
-}
-
-func responseReferenceTime(resp *http.Response) time.Time {
-	if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
-		return date
-	}
-	return time.Now()
-}
-
-func parseRetryAfter(value string, now time.Time) time.Duration {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return 0
-	}
-
-	if seconds, err := strconv.ParseInt(trimmed, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		if seconds <= 0 {
-			return 0
-		}
-		return time.Duration(min(seconds, maxRetryAfterSeconds) * int64(time.Second))
-	}
-
-	retryAt, err := http.ParseTime(trimmed)
-	if err != nil || !retryAt.After(now) {
-		return 0
-	}
-	return min(retryAt.Sub(now), maxRecordedRetryAfter)
-}
-
-func truncateErrorText(text string) string {
-	if len(text) <= maxErrorBodyBytes {
-		return text
-	}
-
-	limit := maxErrorBodyBytes
-	for limit > 0 && !utf8.RuneStart(text[limit]) {
-		limit--
-	}
-	return text[:limit]
 }
 
 func isExpiredCursor(err error) bool {

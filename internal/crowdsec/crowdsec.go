@@ -1,10 +1,10 @@
-// Package crowdsec implements communication with the CrowdSec Local API (LAPI)
-// decision stream endpoint using the standard Go 1.27 encoding/json/v2 engine.
+// Package crowdsec implements streaming communication with the CrowdSec Local API (LAPI)
+// using the standard Go 1.27 encoding/json/v2 and jsontext engines.
 package crowdsec
 
 import (
 	"context"
-	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,13 +13,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/httputil"
 	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/retry"
 )
 
 const (
 	defaultMaxResponseBodyBytes = 16 * 1024 * 1024
 	defaultTimeout              = 30 * time.Second
+	defaultMaxAttempts          = 5
+	baseRetryDelay              = 500 * time.Millisecond
+	maxRetryDelay               = 10 * time.Second
+	maxRecordedRetryAfter       = 24 * time.Hour
 	bouncerName                 = "crowdsec-cloudflare-list-bouncer"
+	streamEndpointPath          = "v1/decisions/stream"
+	decisionsEndpointPath       = "v1/decisions"
 )
 
 func defaultNewRequestWithContext(ctx context.Context, method, rawURL string, body io.Reader) (*http.Request, error) {
@@ -43,26 +50,49 @@ type Decision struct {
 	ID       int64  `json:"id"`
 }
 
-// StreamResponse encapsulates additions and deletions returned by the decisions stream.
-type StreamResponse struct {
-	New     []Decision `json:"new"`
-	Deleted []Decision `json:"deleted"`
-}
-
 // APIError represents an unexpected or non-success HTTP status code from LAPI.
 type APIError struct {
 	Message    string
 	StatusCode int
+	retryAfter time.Duration
 }
 
-// Error formats the HTTP status and body response message.
+// Error formats the HTTP status, bounded response message, and advertised Retry-After delay.
 func (e *APIError) Error() string {
+	if e.retryAfter > 0 {
+		return fmt.Sprintf("crowdsec lapi returned status %d: %s (retry after %s)", e.StatusCode, e.Message, e.retryAfter)
+	}
 	return fmt.Sprintf("crowdsec lapi returned status %d: %s", e.StatusCode, e.Message)
 }
 
-// IsRetryable determines if the HTTP failure warrants an automated retry.
+// IsRetryable reports whether the failure warrants an inline retry, deferring
+// windows longer than maxRetryDelay to the caller.
 func (e *APIError) IsRetryable() bool {
+	if e.retryAfter > maxRetryDelay {
+		return false
+	}
 	return e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500
+}
+
+// RetryAfter returns the server-requested delay advertised via Retry-After.
+func (e *APIError) RetryAfter() time.Duration {
+	return e.retryAfter
+}
+
+type nonRetryableError struct {
+	err error
+}
+
+func (e *nonRetryableError) Error() string {
+	return e.err.Error()
+}
+
+func (e *nonRetryableError) Unwrap() error {
+	return e.err
+}
+
+func (e *nonRetryableError) IsRetryable() bool {
+	return false
 }
 
 // Client manages authenticated HTTP requests to the CrowdSec LAPI.
@@ -71,18 +101,13 @@ type Client struct {
 	baseURL              string
 	apiKey               string
 	userAgent            string
-	origins              []string
+	originsParam         string
 	maxResponseBodyBytes int64
 }
 
 // NewClient constructs a LAPI client; origins filters decisions at the source
 // and maxBodyBytes caps response memory usage to prevent exhaustion.
 func NewClient(baseURL, apiKey, version string, origins []string, maxBodyBytes int64, customClient *http.Client) *Client {
-	normalizedURL := baseURL
-	if !strings.HasSuffix(normalizedURL, "/") {
-		normalizedURL += "/"
-	}
-
 	userAgent := bouncerName + "/dev"
 	if version != "" {
 		userAgent = bouncerName + "/" + version
@@ -90,14 +115,7 @@ func NewClient(baseURL, apiKey, version string, origins []string, maxBodyBytes i
 
 	client := customClient
 	if client == nil {
-		client = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 20,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		}
+		client = httputil.NewDefaultClient(defaultTimeout)
 	}
 
 	bodyLimit := maxBodyBytes
@@ -105,124 +123,106 @@ func NewClient(baseURL, apiKey, version string, origins []string, maxBodyBytes i
 		bodyLimit = defaultMaxResponseBodyBytes
 	}
 
-	var clonedOrigins []string
-	if len(origins) > 0 {
-		clonedOrigins = slices.Clone(origins)
-	}
-
 	return &Client{
 		httpClient:           client,
-		baseURL:              normalizedURL,
+		baseURL:              baseURL,
 		apiKey:               apiKey,
 		userAgent:            userAgent,
-		origins:              clonedOrigins,
+		originsParam:         formatOriginsParam(origins),
 		maxResponseBodyBytes: bodyLimit,
 	}
 }
 
-// StreamDecisions fetches active or delta decisions from the LAPI stream endpoint with automated backoff retries.
-func (c *Client) StreamDecisions(ctx context.Context, startup bool) (StreamResponse, error) {
-	u, parseErr := url.Parse(c.baseURL + "v1/decisions/stream")
-	if parseErr != nil {
-		return StreamResponse{}, fmt.Errorf("parse stream url: %w", parseErr)
+// TestConnection validates credentials and connectivity against the LAPI stream endpoint
+// without retries so startup checks fail fast.
+func (c *Client) TestConnection(ctx context.Context) error {
+	endpoint, err := c.buildEndpoint(streamEndpointPath, url.Values{"startup": {"false"}})
+	if err != nil {
+		return fmt.Errorf("test connection: %w", err)
 	}
 
-	q := u.Query()
-	if startup {
-		q.Set("startup", "true")
+	if err := c.doGet(ctx, endpoint, 1, nil); err != nil {
+		return fmt.Errorf("test connection: %w", err)
 	}
-	if len(c.origins) > 0 {
-		q.Set("origins", strings.Join(c.origins, ","))
-	}
-	u.RawQuery = q.Encode()
-	endpoint := u.String()
+	return nil
+}
 
-	var result StreamResponse
-	err := retry.Do(ctx, 5, 500*time.Millisecond, 10*time.Second, func(opCtx context.Context) (opErr error) {
+func (c *Client) doGet(ctx context.Context, endpoint string, maxAttempts int, consume func(io.Reader) error) error {
+	retryErr := retry.Do(ctx, maxAttempts, baseRetryDelay, maxRetryDelay, func(opCtx context.Context) (opErr error) {
 		req, reqErr := newRequestWithContext(opCtx, http.MethodGet, endpoint, http.NoBody)
 		if reqErr != nil {
-			return fmt.Errorf("create stream request: %w", reqErr)
+			return fmt.Errorf("create crowdsec request: %w", reqErr)
 		}
 
 		req.Header.Set("X-Api-Key", c.apiKey)
 		req.Header.Set("User-Agent", c.userAgent)
+		req.Header.Set("Accept", "application/json")
 
 		resp, doErr := c.httpClient.Do(req)
 		if doErr != nil {
-			return fmt.Errorf("execute stream request: %w", doErr)
+			return fmt.Errorf("execute crowdsec request: %w", doErr)
 		}
 		defer func() {
 			if closeErr := resp.Body.Close(); closeErr != nil && opErr == nil {
-				opErr = fmt.Errorf("close stream response body: %w", closeErr)
+				opErr = fmt.Errorf("close response body: %w", closeErr)
 			}
 		}()
-
-		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxResponseBodyBytes))
-		if readErr != nil {
-			return fmt.Errorf("read stream body: %w", readErr)
-		}
 
 		if resp.StatusCode != http.StatusOK {
 			return &APIError{
 				StatusCode: resp.StatusCode,
-				Message:    strings.TrimSpace(string(bodyBytes)),
+				Message:    httputil.ReadErrorMessage(resp.Body, httputil.MaxErrorBodyBytes),
+				retryAfter: httputil.ParseRetryAfter(resp, maxRecordedRetryAfter),
 			}
 		}
 
-		if unmarshalErr := json.Unmarshal(bodyBytes, &result); unmarshalErr != nil {
-			return fmt.Errorf("unmarshal stream response: %w", unmarshalErr)
+		if consume == nil {
+			httputil.DrainBody(resp.Body)
+			return nil
 		}
 
+		if err := consume(resp.Body); err != nil {
+			return &nonRetryableError{err: err}
+		}
 		return nil
 	})
 
-	if err != nil {
-		return StreamResponse{}, fmt.Errorf("stream decisions: %w", err)
+	if retryErr != nil {
+		if nonRetry, ok := errors.AsType[*nonRetryableError](retryErr); ok {
+			return nonRetry.err
+		}
+		return fmt.Errorf("execute request: %w", retryErr)
 	}
-
-	return result, nil
+	return nil
 }
 
-// TestConnection validates credentials and connectivity against the LAPI stream endpoint.
-func (c *Client) TestConnection(ctx context.Context) (err error) {
-	u, parseErr := url.Parse(c.baseURL + "v1/decisions/stream")
-	if parseErr != nil {
-		return fmt.Errorf("parse stream url: %w", parseErr)
+func (c *Client) buildEndpoint(endpointPath string, query url.Values) (string, error) {
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return "", fmt.Errorf("parse base url: %w", err)
 	}
 
-	q := u.Query()
-	q.Set("startup", "false")
-	u.RawQuery = q.Encode()
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.TrimLeft(endpointPath, "/")
+	u.RawPath = ""
+	u.RawQuery = query.Encode()
+	u.Fragment = ""
+	return u.String(), nil
+}
 
-	req, reqErr := newRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
-	if reqErr != nil {
-		return fmt.Errorf("create test request: %w", reqErr)
+func formatOriginsParam(origins []string) string {
+	if len(origins) == 0 {
+		return ""
 	}
 
-	req.Header.Set("X-Api-Key", c.apiKey)
-	req.Header.Set("User-Agent", c.userAgent)
-
-	resp, doErr := c.httpClient.Do(req)
-	if doErr != nil {
-		return fmt.Errorf("execute test request: %w", doErr)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("close test response body: %w", closeErr)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		msg := ""
-		if readErr == nil {
-			msg = strings.TrimSpace(string(bodyBytes))
-		}
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    msg,
+	unique := make([]string, 0, len(origins))
+	for _, raw := range origins {
+		for part := range strings.SplitSeq(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" || slices.Contains(unique, trimmed) {
+				continue
+			}
+			unique = append(unique, trimmed)
 		}
 	}
-
-	return nil
+	return strings.Join(unique, ",")
 }

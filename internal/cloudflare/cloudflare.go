@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/httputil"
 	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/retry"
 )
 
@@ -59,14 +60,7 @@ type Client struct {
 func NewClient(token string, customClient *http.Client) *Client {
 	client := customClient
 	if client == nil {
-		client = &http.Client{
-			Timeout: defaultTimeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 20,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		}
+		client = httputil.NewDefaultClient(defaultTimeout)
 	}
 
 	return &Client{
