@@ -50,7 +50,7 @@ Ensure the following tools and dependencies are installed prior to local develop
 The project enforces strict code quality and security standards across all Go source files, shell scripts, and manifests. All validation workflows are centralized in the `Makefile`.
 
 1. **Go Formatting, Linting & Compilation Verification:**
-   Validates Go code formatting via `gofmt -s`, runs all 46 active linters configured in `.golangci.yml`, and verifies compilation:
+   Validates Go code formatting via `gofmt -s`, runs all active linters configured in `.golangci.yml`, and verifies compilation:
    ```bash
    make go-check
    ```
@@ -182,7 +182,7 @@ This section details manual deployment and end-to-end testing on a remote Linux 
 
 ### 5.1 Cloudflare Prerequisites
 
-Before deploying the bouncer, ensure you have gathered the required credentials (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, and `CF_BAN_LIST_ID`). Detailed step-by-step instructions for creating the API token, locating your Account ID, and provisioning an IP list are provided in [README.md - Cloudflare Prerequisites](README.md#cloudflare-prerequisites).
+Before deploying the bouncer, ensure you have gathered the required credentials (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, and `CF_BAN_LIST_ID`). Detailed step-by-step instructions for creating the API token, locating your Account ID, and provisioning an IP list are provided in [README.md - Cloudflare Prerequisites](README.md#cloudflare).
 
 ### 5.2 Register Bouncer in CrowdSec
 
@@ -219,12 +219,13 @@ Configure the installed files according to your environment (detailed options an
    - Verify CrowdSec LAPI URL (`api_url`), polling interval (`poll_interval`), and logging settings.
 
 3. **Target Definitions (`/etc/crowdsec/bouncers/cloudflare-list-targets.d/*.yaml`)**:
-   - Configure target Cloudflare parameters, comment prefix, and decision filtering (`allowed_origins`, `allowed_decision_types`).
+   - Configure target Cloudflare parameters, comment prefix, decision filtering (`allowed_origins` ordered by priority with optional `"*"` / `"null"`, `allowed_decision_types`), and optional `max_list_items` / `merge_subnets` settings.
+   - Dedicate each `cf_list_id` exclusively to this bouncer because startup reconciliation authoritatively removes entries not present in CrowdSec.
 
 ### 5.5 Verification & End-to-End Testing
 
 1. **Start under Systemd:**
-   Systemd automatically loads the environment file (`/etc/default/crowdsec-cloudflare-list-bouncer`) and executes the pre-flight check (`-t`) via `ExecStartPre` prior to starting the service:
+   Fresh `.deb`/`.rpm` installs reload systemd without enabling or starting the service; enable it after configuring secrets and targets (package upgrades restart active or enabled units automatically). Systemd executes the pre-flight check (`-t`) via `ExecStartPre` prior to starting, and on startup the daemon logs `msg="reconciled cloudflare list"` after its initial authoritative sync:
    ```bash
    sudo systemctl daemon-reload
    sudo systemctl enable --now crowdsec-cloudflare-list-bouncer.service
@@ -258,8 +259,10 @@ Configure the installed files according to your environment (detailed options an
    ```
    Verify `journalctl` displays:
    ```
-   level=INFO msg="removed IP from cloudflare list" target=production-account ip=198.51.100.42 origin=cscli reason=test-manual-ban
+   level=INFO msg="removed IP from cloudflare list" target=production-account ip=198.51.100.42
    ```
+   Batches larger than 20 items log a summary `count=...` line at `INFO` level with per-IP details at `DEBUG`.
+
    Check Cloudflare Dashboard: IP is removed from list.
 
    Clean up the IPv6 ban:

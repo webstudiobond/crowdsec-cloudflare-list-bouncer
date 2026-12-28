@@ -18,21 +18,34 @@ name: my-account
 # - IP Lists official doc: https://developers.cloudflare.com/waf/tools/lists/custom-lists/
 # - IP Lists management UI: https://dash.cloudflare.com/<ACCOUNT_ID>/configurations/lists
 #   (Create an IP list with content type "IP addresses" and copy its 32-character List ID)
+#
+# Important: Dedicate this Cloudflare IP list exclusively to this bouncer. On startup
+# reconciliation, stale, duplicate, non-canonical, and externally added items not
+# present in CrowdSec are authoritatively removed.
 cf_api_token: ${CF_API_TOKEN}
 cf_account_id: ${CF_ACCOUNT_ID}
 cf_list_id: ${CF_BAN_LIST_ID}
 
-# Prefix prepended to the Cloudflare list item comment (formatted as "<prefix>:<scenario>", e.g. "crowdsec:ssh-bf"):
+# Prefix prepended to the Cloudflare list item comment (formatted as "<prefix>:<scenario>", e.g. "crowdsec:ssh-bf").
+# Comments are safely truncated to Cloudflare's 500-byte UTF-8 limit.
 cf_comment_prefix: crowdsec
 
-# Allowed decision origins to sync to this Cloudflare list:
-# Supported values in CrowdSec:
+# Allowed decision origins to sync to this Cloudflare list, ordered from highest priority
+# (index 0) to lowest. Priority order determines which entries survive when max_list_items
+# caps the list or when overlapping/sibling prefixes merge.
+# Supported values:
 #   - "crowdsec": Automatic alerts detected by local scenarios (e.g., ssh-bf, http-crawl)
 #   - "cscli": Manual bans added by administrators using "cscli decisions add"
-#   - "CAPI": Community blocklists received from CrowdSec Central API (warning: high volume, can exceed Cloudflare list limits)
+#   - "CAPI": Community blocklists received from CrowdSec Central API (high volume)
+#   - "lists": Third-party blocklists configured in CrowdSec
+#   - "null": Matches decisions with an empty origin ("")
+#   - "*": Wildcard matching any other origin (explicit entries outrank "*" even if listed after it)
+# Note: Using "*" or "null" disables server-side LAPI "?origins=" stream filtering so all
+# origins are streamed. When max_list_items > 0 or "*" is set, higher-priority origins are
+# refreshed via /v1/decisions.
 allowed_origins:
-  - crowdsec
   - cscli
+  - crowdsec
 
 # Allowed decision types to sync to this Cloudflare list:
 # Supported values in CrowdSec:
@@ -41,3 +54,11 @@ allowed_origins:
 #   - "throttle": Rate limiting decisions
 allowed_decision_types:
   - ban
+
+# Maximum number of entries to keep in this Cloudflare IP list (optional, default: 0 = unlimited).
+# When exceeded, entries are deterministically capped by allowed_origins priority (10000 matches Cloudflare Free/Pro/Business).
+max_list_items: 10000
+
+# Merge adjacent aligned sibling subnets (e.g. four /32 into /30 or two /64 into /63) to save list capacity (optional, default: false).
+# Overlapping prefix subsumption is always enabled; merging never exceeds /8 (IPv4) or /12 (IPv6) and never crosses non-public ranges.
+# merge_subnets: false

@@ -18,11 +18,12 @@ Synchronizes [CrowdSec](https://www.crowdsec.net/) LAPI decisions into [Cloudfla
 
 * **Edge Firewall Integration:** Evaluates traffic at line rate with zero latency overhead and zero request quota consumption using Cloudflare Account-level IP Lists and a single WAF rule: `ip.src in $crowdsec`.
 * **Zero External Dependencies:** Built exclusively with the Go standard library, eliminating third-party supply-chain risks and producing a minimal, self-contained static binary.
-* **Server-Side LAPI Filtering:** Pushes decision origin filters directly to CrowdSec LAPI query parameters (`?origins=...`), eliminating redundant network payloads, memory allocations, and parsing overhead.
-* **Multi-Target Routing & Filtering:** Distributes decisions from a single CrowdSec LAPI stream to multiple Cloudflare accounts and lists with granular origin filtering for local and community blocklists.
-* **Bounded Memory Footprint:** Enforces strict stream response size limits (`max_response_body_mb` / `MAX_RESPONSE_BODY_MB`) to protect against memory exhaustion and OOM kills in resource-constrained environments.
-* **Address Validation & Normalization:** Enforces valid CIDR prefix boundaries and automatically normalizes single IPv6 addresses to `/64` subnets.
-* **Rate Limiting & Backoff:** Handles Cloudflare API rate limits, write collisions, and transient errors using exponential backoff with jitter.
+* **Server-Side LAPI Filtering & Streaming:** Pushes decision origin filters directly to CrowdSec LAPI (`?origins=...`, automatically omitted when any target uses `"*"` or `"null"`) and streams JSON decisions incrementally via Go's `encoding/json/v2` + `jsontext` without materializing full response slices in memory.
+* **Multi-Target Routing, Priorities & Aggregation:** Supports ordered `allowed_origins` priorities, `"*"` wildcard and `"null"` empty-origin matching, `/v1/decisions` priority overlays, deterministic `max_list_items` capping, always-on overlapping prefix subsumption, and opt-in `merge_subnets` sibling CIDR aggregation.
+* **Stateful Reconciliation & UUID Caching:** Performs authoritative startup reconciliation against Cloudflare (`ListItems`, then `DeleteItems` before `AddItems`), maintains a per-target `IP -> UUID` cache with bulk-delete storm protection (`> 10` unknown UUIDs switch to a single `ListItems` pass), and polls asynchronous Cloudflare bulk operations to completion.
+* **Bounded Memory Footprint:** Enforces `max_response_body_mb` / `MAX_RESPONSE_BODY_MB` (`16`–`512` MiB), stores active decisions in compact slot-indexed state with string interning and automatic compaction, and truncates item comments UTF-8-safely to `500` bytes.
+* **Address Validation & Normalization:** Enforces Cloudflare IP List bounds (IPv4 `/8`–`/32`, IPv6 `/12`–`/64`), collapses narrow IPv6 (`/65`–`/128`) to `/64`, unmaps IPv4-in-IPv6 prefixes, and rejects non-public/bogon ranges.
+* **Rate Limiting & Cooldowns:** Honors HTTP `Retry-After`, avoids retrying Cloudflare quota errors (`10040`) or long windows inline, and enforces per-target and per-account exponential cooldowns (`30s` up to `1h`, or server `Retry-After`).
 * **Hardened Security Profile:** Enforces strict least-privilege file permissions and full systemd service sandboxing.
 * **Pre-flight Verification:** Validates configuration syntax, API tokens, and list accessibility before starting the daemon.
 
@@ -156,7 +157,9 @@ sudo nano /etc/crowdsec/bouncers/crowdsec-cloudflare-list-bouncer.yaml
 ```
 
 #### 3. Target Configuration
-Configure Cloudflare list targets, allowed origins, and decision types in `/etc/crowdsec/bouncers/cloudflare-list-targets.d/main.yaml`. Reference template: [`config/cloudflare-list-targets.d/example.yaml`](config/cloudflare-list-targets.d/example.yaml).
+Configure Cloudflare list targets, allowed origins (ordered from highest to lowest priority, supporting `"*"` and `"null"`), decision types, and optional `max_list_items` / `merge_subnets` tuning in `/etc/crowdsec/bouncers/cloudflare-list-targets.d/main.yaml`. Reference template: [`config/cloudflare-list-targets.d/example.yaml`](config/cloudflare-list-targets.d/example.yaml).
+
+> **Note:** Dedicate each configured `cf_list_id` exclusively to this bouncer. On startup reconciliation, any stale, duplicate, non-canonical, or externally added entries not present in CrowdSec are authoritatively removed.
 
 ```bash
 sudo nano /etc/crowdsec/bouncers/cloudflare-list-targets.d/main.yaml
@@ -172,6 +175,8 @@ sudo chmod 0400 /etc/crowdsec/bouncers/cloudflare-list-targets.d/*.yaml
 ---
 
 ### Service Management
+
+On fresh `.deb`/`.rpm` installation, the post-install script only reloads systemd without enabling or starting the service so you can populate secrets and target configs first. Subsequent package upgrades reload systemd and automatically restart the service if it is active or enabled.
 
 The systemd service unit runs automated pre-flight validation before starting:
 
@@ -316,7 +321,7 @@ Adjust `CS_LAPI_URL` in `/home/${APP_USER}/.env` based on your architecture:
   CS_LAPI_URL=https://crowdsec.example.com:8080/
   ```
 * **Optional Tuning (`MAX_RESPONSE_BODY_MB`):**
-  If syncing very large decision sets (e.g., CAPI or custom blocklists with 100k+ entries), configure `MAX_RESPONSE_BODY_MB` in `.env` (default: `16`, min: `16`, max: `512`). If increased, adjust `mem_limit` in `docker-compose.yaml` accordingly.
+  Streaming LAPI decoding avoids full-slice allocation spikes, and `MAX_RESPONSE_BODY_MB` caps the response body size (default: `16`, min: `16`, max: `512`). For very large synchronized lists (e.g., 100k+ entries in Cloudflare), increase `MAX_RESPONSE_BODY_MB` and raise `mem_limit` in `docker-compose.yaml` accordingly.
 
 ### 7. Start the Bouncer
 
