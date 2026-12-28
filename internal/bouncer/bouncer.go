@@ -40,6 +40,11 @@ type CloudflareListManager interface {
 	ListItems(ctx context.Context, accountID, listID string) ([]cloudflare.ListItem, error)
 }
 
+// CloudflareListStreamer abstracts page-by-page streaming of Cloudflare list items.
+type CloudflareListStreamer interface {
+	ListItemsFunc(ctx context.Context, accountID, listID string, onReset func(), onItem func(cloudflare.ListItem) error) error
+}
+
 // Bouncer encapsulates the state, target runners, and cooldowns for synchronization.
 type Bouncer struct {
 	csClient         CrowdSecStreamer

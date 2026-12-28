@@ -297,3 +297,25 @@ func TestDecodeResponse_ResetsTarget(t *testing.T) {
 		t.Errorf("Success = false, want the decoded flag")
 	}
 }
+
+func TestReadErrorBody(t *testing.T) {
+	t.Run("normal body", func(t *testing.T) {
+		got := readErrorBody(strings.NewReader("gateway error"))
+		if string(got) != "gateway error" {
+			t.Fatalf("got %q, want gateway error", got)
+		}
+	})
+
+	t.Run("oversized body is capped", func(t *testing.T) {
+		got := readErrorBody(strings.NewReader(strings.Repeat("x", maxErrorResponseBytes+100)))
+		if len(got) != maxErrorResponseBytes {
+			t.Fatalf("len = %d, want %d", len(got), maxErrorResponseBytes)
+		}
+	})
+
+	t.Run("read failure returns nil", func(t *testing.T) {
+		if got := readErrorBody(failingReader{}); got != nil {
+			t.Fatalf("got %q, want nil", got)
+		}
+	})
+}

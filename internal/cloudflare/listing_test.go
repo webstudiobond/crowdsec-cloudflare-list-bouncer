@@ -459,3 +459,69 @@ func TestListItems_TransportError(t *testing.T) {
 		t.Fatalf("ListItems() error = %v, want a wrapped transport failure", err)
 	}
 }
+
+func TestListItemsFunc_StreamingResetAndCallbacks(t *testing.T) {
+	t.Run("resets state on expired cursor restart", func(t *testing.T) {
+		client, _ := newScriptedClient(
+			jsonResponse(http.StatusOK, itemsPage("cur-s-1", "198.51.100.31")),
+			jsonResponse(http.StatusBadRequest, apiErrorBody(cloudflare.CodeExpiredCursor, "cursor expired")),
+			jsonResponse(http.StatusOK, itemsPage("cur-s-2", "198.51.100.32")),
+			jsonResponse(http.StatusOK, itemsPage("", "198.51.100.33")),
+		)
+
+		resets := 0
+		var collected []string
+		err := client.ListItemsFunc(
+			t.Context(),
+			"acc-stream-reset",
+			"list-stream-reset",
+			func() {
+				resets++
+				collected = nil
+			},
+			func(item cloudflare.ListItem) error {
+				collected = append(collected, item.IP)
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("ListItemsFunc() unexpected error: %v", err)
+		}
+		if resets != 2 || len(collected) != 2 || collected[0] != "198.51.100.32" || collected[1] != "198.51.100.33" {
+			t.Fatalf("resets=%d collected=%v, want 2 and [198.51.100.32 198.51.100.33]", resets, collected)
+		}
+	})
+
+	t.Run("onItem error aborts immediately without restarting", func(t *testing.T) {
+		client, transport := newScriptedClient(
+			jsonResponse(http.StatusOK, itemsPage("cur-abort-1", "198.51.100.41")),
+		)
+		stopErr := errors.New("stop streaming")
+		err := client.ListItemsFunc(t.Context(), "acc-stream-abort", "list-stream-abort", nil, func(cloudflare.ListItem) error {
+			return stopErr
+		})
+		if !errors.Is(err, stopErr) || len(transport.requests) != 1 {
+			t.Fatalf("err=%v requests=%d, want stopErr and 1", err, len(transport.requests))
+		}
+	})
+
+	t.Run("nil callbacks succeed", func(t *testing.T) {
+		client, _ := newScriptedClient(jsonResponse(http.StatusOK, itemsPage("", "198.51.100.51")))
+		if err := client.ListItemsFunc(t.Context(), "acc-stream-nil", "list-stream-nil", nil, nil); err != nil {
+			t.Fatalf("ListItemsFunc() unexpected error: %v", err)
+		}
+	})
+
+	t.Run("invalid identifiers rejected before HTTP call", func(t *testing.T) {
+		client, transport := newScriptedClient()
+		if _, err := client.ListItems(t.Context(), "acc-bad/id", "list-ok"); err == nil {
+			t.Fatal("expected error for invalid account id in ListItems")
+		}
+		if _, _, err := client.FindItemByIP(t.Context(), "acc-ok", "../list", "192.0.2.50"); err == nil {
+			t.Fatal("expected error for invalid list id in FindItemByIP")
+		}
+		if len(transport.requests) != 0 {
+			t.Fatalf("request count = %d, want 0", len(transport.requests))
+		}
+	})
+}

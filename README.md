@@ -192,6 +192,23 @@ Monitor live service logs:
 sudo journalctl -u crowdsec-cloudflare-list-bouncer.service -f
 ```
 
+> **Note (Cloud VMs with link-local DNS):** The systemd unit sets `IPAddressDeny=link-local multicast` to block access to cloud metadata endpoints (`169.254.169.254`). If `/etc/resolv.conf` points directly to a link-local DNS resolver (for example, `169.254.169.253` on AWS EC2 without a local `systemd-resolved` stub), DNS resolution will be blocked. Create a persistent drop-in override with `sudo systemctl edit crowdsec-cloudflare-list-bouncer.service` (prefer allowing only the resolver IP so metadata remains blocked):
+>
+> ```ini
+> [Service]
+> IPAddressAllow=169.254.169.253/32
+> ```
+>
+> Alternatively, to drop `link-local` from `IPAddressDeny` entirely:
+>
+> ```ini
+> [Service]
+> IPAddressDeny=
+> IPAddressDeny=multicast
+> ```
+>
+> Then restart the service with `sudo systemctl restart crowdsec-cloudflare-list-bouncer.service`.
+
 ---
 
 ### Uninstallation

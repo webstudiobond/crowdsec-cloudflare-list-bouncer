@@ -110,22 +110,3 @@ func TestParseBool(t *testing.T) {
 		})
 	}
 }
-
-func TestIsValidIdentifier(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{input: "", want: false},
-		{input: "acc_123-ABC", want: true},
-		{input: "acc/bad", want: false},
-		{input: "acc..bad", want: false},
-		{input: "acc bad", want: false},
-	}
-
-	for _, tc := range tests {
-		if got := isValidIdentifier(tc.input); got != tc.want {
-			t.Errorf("isValidIdentifier(%q) = %v, want %v", tc.input, got, tc.want)
-		}
-	}
-}

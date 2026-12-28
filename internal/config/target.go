@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/httputil"
 )
 
 const (
@@ -243,31 +245,16 @@ func validateTarget(target *TargetConfig, path string) error {
 	if target.CFAccountID == "" {
 		return fmt.Errorf("%w: cf_account_id in %s", ErrMissingRequiredField, path)
 	}
-	if !isValidIdentifier(target.CFAccountID) {
+	if !httputil.IsValidIdentifier(target.CFAccountID) {
 		return fmt.Errorf("%w: invalid cf_account_id %q in %s", ErrInvalidValue, target.CFAccountID, path)
 	}
 	if target.CFListID == "" {
 		return fmt.Errorf("%w: cf_list_id in %s", ErrMissingRequiredField, path)
 	}
-	if !isValidIdentifier(target.CFListID) {
+	if !httputil.IsValidIdentifier(target.CFListID) {
 		return fmt.Errorf("%w: invalid cf_list_id %q in %s", ErrInvalidValue, target.CFListID, path)
 	}
 	return nil
-}
-
-func isValidIdentifier(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
 }
 
 func finalizeTargetPolicies(target *TargetConfig) {

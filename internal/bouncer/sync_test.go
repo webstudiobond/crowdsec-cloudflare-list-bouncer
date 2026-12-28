@@ -550,3 +550,67 @@ func TestCooldown_NoOpSiblingPreservesAccountStreak(t *testing.T) {
 		}
 	})
 }
+
+func TestReconcileFromCloudflare_StreamingReset(t *testing.T) {
+	t.Parallel()
+
+	step := 0
+	var deletedBodies []string
+	var addedBodies []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			step++
+			switch step {
+			case 1:
+				return httpJSONResponse(http.StatusOK, `{"success":true,"errors":[],"messages":[],"result":[{"id":"uuid-a","ip":"192.0.2.120"}],"result_info":{"cursors":{"after":"cur-1"}}}`, ""), nil
+			case 2:
+				return httpJSONResponse(http.StatusBadRequest, `{"success":false,"errors":[{"code":10027,"message":"cursor expired"}],"messages":[],"result":null}`, ""), nil
+			case 3:
+				return httpJSONResponse(http.StatusOK, `{"success":true,"errors":[],"messages":[],"result":[{"id":"uuid-a","ip":"192.0.2.120"},{"id":"uuid-extra","ip":"192.0.2.121"}],"result_info":{"cursors":{"after":""}}}`, ""), nil
+			}
+		}
+		body, readErr := io.ReadAll(req.Body)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if req.Method == http.MethodDelete {
+			deletedBodies = append(deletedBodies, string(body))
+		}
+		if req.Method == http.MethodPost {
+			addedBodies = append(addedBodies, string(body))
+		}
+		return httpJSONResponse(http.StatusOK, `{"success":true,"errors":[],"messages":[],"result":{"operation_id":""}}`, ""), nil
+	})
+
+	realCF := cloudflare.NewClient("sample-stream-reconcile", &http.Client{Transport: transport})
+	realCF.SetBaseURL("https://api.example.com/client/v4/")
+	target := config.TargetConfig{
+		Name:                 "target-stream-rec",
+		CFApiToken:           "sample-stream-reconcile",
+		CFAccountID:          "acc-stream-rec",
+		CFListID:             "list-stream-rec",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"srec_src"},
+		AllowedDecisionTypes: []string{"srec_act"},
+	}
+	mainCfg := config.MainConfig{Targets: []config.TargetConfig{target}, PollInterval: time.Second}
+	mockCS := &mockCSStreamer{
+		resp: crowdsec.StreamResponse{
+			New: []crowdsec.Decision{
+				{Origin: target.AllowedOrigins[0], Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "192.0.2.120", Scenario: "keep", ID: 1},
+			},
+		},
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return realCF }, logger)
+
+	if err := b.SyncTick(context.Background(), true); err != nil {
+		t.Fatalf("SyncTick failed: %v", err)
+	}
+	if len(deletedBodies) != 1 || !strings.Contains(deletedBodies[0], "uuid-extra") || strings.Contains(deletedBodies[0], "uuid-a") {
+		t.Fatalf("deletedBodies = %v, want only uuid-extra deleted after cursor reset", deletedBodies)
+	}
+	if len(addedBodies) != 0 {
+		t.Fatalf("addedBodies = %v, want none since uuid-a remained valid", addedBodies)
+	}
+}

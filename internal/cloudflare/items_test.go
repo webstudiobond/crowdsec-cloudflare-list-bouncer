@@ -218,3 +218,43 @@ func TestDeleteItems_WaitsBeforeReportingSuccess(t *testing.T) {
 		}
 	})
 }
+
+func TestMutateItems_InvalidIdentifiers(t *testing.T) {
+	t.Run("add rejects bad target identifiers", func(t *testing.T) {
+		client, transport := newScriptedClient()
+		err := client.AddItems(t.Context(), "acc/bad", "list-mut-1", []cloudflare.ItemPayload{{IP: "192.0.2.150"}})
+		if err == nil || !strings.Contains(err.Error(), "invalid cloudflare") {
+			t.Fatalf("AddItems() error = %v, want invalid identifier error", err)
+		}
+		if len(transport.requests) != 0 {
+			t.Fatalf("request count = %d, want 0", len(transport.requests))
+		}
+	})
+
+	t.Run("delete rejects bad target identifiers", func(t *testing.T) {
+		client, transport := newScriptedClient()
+		err := client.DeleteItems(t.Context(), "acc-mut-2", "../list", []string{"item-1"})
+		if err == nil || !strings.Contains(err.Error(), "invalid cloudflare") {
+			t.Fatalf("DeleteItems() error = %v, want invalid identifier error", err)
+		}
+		if len(transport.requests) != 0 {
+			t.Fatalf("request count = %d, want 0", len(transport.requests))
+		}
+	})
+
+	t.Run("hostile operation id rejected without polling", func(t *testing.T) {
+		cases := []string{"..", "../other", "op/bad"}
+		for _, opID := range cases {
+			t.Run(opID, func(t *testing.T) {
+				client, transport := newScriptedClient(jsonResponse(http.StatusOK, operationAccepted(opID)))
+				err := client.AddItems(t.Context(), "acc-mut-op", "list-mut-op", []cloudflare.ItemPayload{{IP: "192.0.2.151"}})
+				if err == nil || !strings.Contains(err.Error(), "invalid cloudflare operation id") {
+					t.Fatalf("AddItems() error = %v, want invalid operation id error", err)
+				}
+				if got := len(transport.requests); got != 1 {
+					t.Fatalf("request count = %d, want 1 without GET poll", got)
+				}
+			})
+		}
+	})
+}

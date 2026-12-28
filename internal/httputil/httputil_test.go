@@ -234,3 +234,24 @@ func TestParseRetryAfterValue(t *testing.T) {
 		})
 	}
 }
+
+func TestIsValidIdentifier(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{input: "", want: false},
+		{input: "0123456789abcdef_XYZ-9", want: true},
+		{input: "..", want: false},
+		{input: "acc..bad", want: false},
+		{input: "op/bad", want: false},
+		{input: "op?x=1", want: false},
+		{input: "acc bad", want: false},
+	}
+
+	for _, tc := range tests {
+		if got := httputil.IsValidIdentifier(tc.input); got != tc.want {
+			t.Errorf("IsValidIdentifier(%q) = %v, want %v", tc.input, got, tc.want)
+		}
+	}
+}

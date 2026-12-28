@@ -68,6 +68,10 @@ func (c *Client) DeleteItems(ctx context.Context, accountID, listID string, item
 }
 
 func (c *Client) mutateItems(ctx context.Context, method, action, accountID, listID string, payload any) error {
+	if err := validateListTarget(accountID, listID); err != nil {
+		return err
+	}
+
 	payloadBytes, err := jsonMarshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal %s items payload: %w", action, err)
@@ -79,6 +83,9 @@ func (c *Client) mutateItems(ctx context.Context, method, action, accountID, lis
 	}
 	if envelope.Result.OperationID == "" {
 		return nil
+	}
+	if err := validateIdentifier("operation id", envelope.Result.OperationID); err != nil {
+		return err
 	}
 	return c.waitForOperation(ctx, accountID, envelope.Result.OperationID)
 }

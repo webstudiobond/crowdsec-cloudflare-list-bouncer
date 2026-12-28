@@ -128,3 +128,20 @@ func ParseRetryAfterValue(value string, now time.Time, maxDelay time.Duration) t
 	}
 	return min(retryAt.Sub(now), maxDelay)
 }
+
+// IsValidIdentifier reports whether s is a non-empty ASCII URL-safe identifier
+// containing only letters, digits, hyphens, and underscores.
+func IsValidIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}

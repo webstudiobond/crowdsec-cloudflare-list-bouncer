@@ -528,3 +528,84 @@ func TestDoWithRetry_InvalidURL(t *testing.T) {
 		t.Fatal("expected error with invalid URL schema, got nil")
 	}
 }
+
+func TestOversizedNon2xxResponsesReturnResponseError(t *testing.T) {
+	t.Run("oversized 503 retries and recovers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			oversized := strings.Repeat("e", 16*1024*1024+1)
+			client, transport := newScriptedClient(
+				jsonResponse(http.StatusServiceUnavailable, oversized),
+				jsonResponse(http.StatusOK, successBody("{}")),
+			)
+			if err := client.TestConnection(t.Context(), "acc-big-503", "list-big-503"); err != nil {
+				t.Fatalf("TestConnection() unexpected error: %v", err)
+			}
+			if got := len(transport.requests); got != 2 {
+				t.Fatalf("request count = %d, want 2", got)
+			}
+		})
+	})
+
+	t.Run("oversized 429 preserves retry-after", func(t *testing.T) {
+		oversized := strings.Repeat("q", 16*1024*1024+1)
+		client, transport := newScriptedClient(
+			withRetryAfter(jsonResponse(http.StatusTooManyRequests, oversized), "45"),
+		)
+		err := client.TestConnection(t.Context(), "acc-big-429", "list-big-429")
+		var responseErr *cloudflare.ResponseError
+		if !errors.As(err, &responseErr) {
+			t.Fatalf("expected *ResponseError, got %v", err)
+		}
+		if responseErr.StatusCode != http.StatusTooManyRequests || responseErr.RetryAfter() != 45*time.Second {
+			t.Fatalf("status=%d retryAfter=%v, want 429 and 45s", responseErr.StatusCode, responseErr.RetryAfter())
+		}
+		if got := len(transport.requests); got != 1 {
+			t.Fatalf("request count = %d, want 1", got)
+		}
+	})
+
+	t.Run("non-2xx with read error returns response error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			transport := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Body:       &errReader{},
+					Header:     make(http.Header),
+				}, nil
+			})
+			client := cloudflare.NewClient("cf-read-502", &http.Client{Transport: transport})
+			client.SetBaseURL("https://api.example.com/v4/")
+
+			err := client.TestConnection(t.Context(), "acc-read-502", "list-read-502")
+			var responseErr *cloudflare.ResponseError
+			if !errors.As(err, &responseErr) || responseErr.StatusCode != http.StatusBadGateway {
+				t.Fatalf("expected 502 *ResponseError, got %v", err)
+			}
+		})
+	})
+}
+
+func TestTestConnection_InvalidIdentifiers(t *testing.T) {
+	tests := []struct {
+		name    string
+		account string
+		list    string
+	}{
+		{name: "bad account id", account: "../acc", list: "list-ok"},
+		{name: "bad list id", account: "acc-ok", list: "list/bad"},
+		{name: "empty account id", account: "", list: "list-empty-acc"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client, transport := newScriptedClient()
+			err := client.TestConnection(t.Context(), tc.account, tc.list)
+			if err == nil || !strings.Contains(err.Error(), "invalid cloudflare") {
+				t.Fatalf("TestConnection() error = %v, want invalid identifier error", err)
+			}
+			if got := len(transport.requests); got != 0 {
+				t.Fatalf("request count = %d, want 0", got)
+			}
+		})
+	}
+}

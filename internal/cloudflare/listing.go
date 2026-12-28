@@ -27,21 +27,48 @@ type ListItem struct {
 	Comment string `json:"comment"`
 }
 
+// ListItemsFunc streams every item of a Cloudflare list page by page, calling
+// onReset before each pass (including expired-cursor restarts) and onItem per entry.
+func (c *Client) ListItemsFunc(ctx context.Context, accountID, listID string, onReset func(), onItem func(ListItem) error) error {
+	err := withCursorRestarts(ctx, func() error {
+		if onReset != nil {
+			onReset()
+		}
+		return c.walkItemPages(ctx, accountID, listID, pageParams("", listPageSize), maxListPages, func(page []ListItem) (bool, error) {
+			if onItem == nil {
+				return false, nil
+			}
+			for _, item := range page {
+				if err := onItem(item); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("list items: %w", err)
+	}
+	return nil
+}
+
 // ListItems retrieves every item of a Cloudflare list, following cursor
 // pagination to its end and restarting the pass when Cloudflare expires a cursor.
 func (c *Client) ListItems(ctx context.Context, accountID, listID string) ([]ListItem, error) {
 	var items []ListItem
-	err := withCursorRestarts(ctx, func() error {
-		items = nil
-		return c.walkItemPages(ctx, accountID, listID, pageParams("", listPageSize), maxListPages, func(page []ListItem) bool {
-			items = append(items, page...)
-			return false
-		})
-	})
+	err := c.ListItemsFunc(
+		ctx,
+		accountID,
+		listID,
+		func() { items = nil },
+		func(item ListItem) error {
+			items = append(items, item)
+			return nil
+		},
+	)
 	if err != nil {
-		return nil, fmt.Errorf("list items: %w", err)
+		return nil, err
 	}
-
 	return items, nil
 }
 
@@ -57,14 +84,14 @@ func (c *Client) FindItemByIP(ctx context.Context, accountID, listID, ip string)
 	var found bool
 	err := withCursorRestarts(ctx, func() error {
 		match, found = ListItem{}, false
-		return c.walkItemPages(ctx, accountID, listID, pageParams(searchTerm(target), searchPageSize), maxSearchPages, func(page []ListItem) bool {
+		return c.walkItemPages(ctx, accountID, listID, pageParams(searchTerm(target), searchPageSize), maxSearchPages, func(page []ListItem) (bool, error) {
 			for _, item := range page {
 				if candidate, valid := netutil.ParseCanonicalPrefix(item.IP); valid && candidate == target {
 					match, found = item, true
-					return true
+					return true, nil
 				}
 			}
-			return false
+			return false, nil
 		})
 	})
 	if err != nil {
@@ -74,7 +101,11 @@ func (c *Client) FindItemByIP(ctx context.Context, accountID, listID, ip string)
 	return match, found, nil
 }
 
-func (c *Client) walkItemPages(ctx context.Context, accountID, listID string, params url.Values, maxPages int, visit func([]ListItem) bool) error {
+func (c *Client) walkItemPages(ctx context.Context, accountID, listID string, params url.Values, maxPages int, visit func([]ListItem) (bool, error)) error {
+	if err := validateListTarget(accountID, listID); err != nil {
+		return err
+	}
+
 	itemsPath := listsPath(accountID, listID, "items")
 	query := make(url.Values, len(params)+1)
 	maps.Copy(query, params)
@@ -98,7 +129,11 @@ func (c *Client) walkItemPages(ctx context.Context, accountID, listID string, pa
 		if err != nil {
 			return err
 		}
-		if visit(envelope.Result) {
+		done, visitErr := visit(envelope.Result)
+		if visitErr != nil {
+			return visitErr
+		}
+		if done {
 			return nil
 		}
 

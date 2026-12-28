@@ -124,12 +124,10 @@ func (b *Bouncer) syncTarget(ctx context.Context, runner *targetRunner, desired 
 }
 
 func (b *Bouncer) reconcileFromCloudflare(ctx context.Context, runner *targetRunner, desired desiredPlan) error {
-	existing, err := runner.cfClient.ListItems(ctx, runner.cfg.CFAccountID, runner.cfg.CFListID)
+	newCache, staleIDs, err := scanCloudflareItems(ctx, runner, desired.items)
 	if err != nil {
-		return fmt.Errorf("list cloudflare items for target %s: %w", runner.cfg.Name, err)
+		return err
 	}
-
-	newCache, staleIDs := classifyCloudflareItems(existing, desired.items)
 	toAdd := collectMissingDesired(desired.items, newCache)
 
 	if len(staleIDs) > 0 {
@@ -160,21 +158,49 @@ func (b *Bouncer) reconcileFromCloudflare(ctx context.Context, runner *targetRun
 	return nil
 }
 
-func classifyCloudflareItems(existing []cloudflare.ListItem, desired map[netip.Prefix]desiredItem) (newCache map[netip.Prefix]string, staleIDs []string) {
+func scanCloudflareItems(ctx context.Context, runner *targetRunner, desired map[netip.Prefix]desiredItem) (newCache map[netip.Prefix]string, staleIDs []string, err error) {
 	newCache = make(map[netip.Prefix]string, len(desired))
-	for _, item := range existing {
-		prefix, ok := netutil.ParseCanonicalPrefix(item.IP)
-		_, wanted := desired[prefix]
-		_, dup := newCache[prefix]
-		if !ok || !wanted || dup {
-			if item.ID != "" {
-				staleIDs = append(staleIDs, item.ID)
-			}
-			continue
+	if streamer, ok := runner.cfClient.(CloudflareListStreamer); ok {
+		err = streamer.ListItemsFunc(
+			ctx,
+			runner.cfg.CFAccountID,
+			runner.cfg.CFListID,
+			func() {
+				clear(newCache)
+				staleIDs = staleIDs[:0]
+			},
+			func(item cloudflare.ListItem) error {
+				classifyCloudflareItem(item, desired, newCache, &staleIDs)
+				return nil
+			},
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("list cloudflare items for target %s: %w", runner.cfg.Name, err)
 		}
-		newCache[prefix] = item.ID
+		return newCache, staleIDs, nil
 	}
-	return newCache, staleIDs
+
+	existing, listErr := runner.cfClient.ListItems(ctx, runner.cfg.CFAccountID, runner.cfg.CFListID)
+	if listErr != nil {
+		return nil, nil, fmt.Errorf("list cloudflare items for target %s: %w", runner.cfg.Name, listErr)
+	}
+	for _, item := range existing {
+		classifyCloudflareItem(item, desired, newCache, &staleIDs)
+	}
+	return newCache, staleIDs, nil
+}
+
+func classifyCloudflareItem(item cloudflare.ListItem, desired map[netip.Prefix]desiredItem, newCache map[netip.Prefix]string, staleIDs *[]string) {
+	prefix, ok := netutil.ParseCanonicalPrefix(item.IP)
+	_, wanted := desired[prefix]
+	_, dup := newCache[prefix]
+	if !ok || !wanted || dup {
+		if item.ID != "" {
+			*staleIDs = append(*staleIDs, item.ID)
+		}
+		return
+	}
+	newCache[prefix] = item.ID
 }
 
 func collectMissingDesired(desired map[netip.Prefix]desiredItem, present map[netip.Prefix]string) []desiredItem {

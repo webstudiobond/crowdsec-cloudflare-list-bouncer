@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	defaultBaseURL       = "https://api.cloudflare.com/client/v4/"
-	defaultTimeout       = 30 * time.Second
-	maxResponseBodyBytes = 16 * 1024 * 1024
-	maxAttempts          = 5
-	baseDelay            = 500 * time.Millisecond
-	userAgent            = "crowdsec-cloudflare-list-bouncer"
+	defaultBaseURL        = "https://api.cloudflare.com/client/v4/"
+	defaultTimeout        = 30 * time.Second
+	maxResponseBodyBytes  = 16 * 1024 * 1024
+	maxErrorResponseBytes = 64 * 1024
+	maxAttempts           = 5
+	baseDelay             = 500 * time.Millisecond
+	userAgent             = "crowdsec-cloudflare-list-bouncer"
 )
 
 // APIResponse encapsulates the Cloudflare v4 envelope. Messages stays raw JSON
@@ -81,6 +82,10 @@ func (c *Client) SetBaseURL(baseURL string) {
 
 // TestConnection verifies that the API token is valid and the destination list exists and is accessible.
 func (c *Client) TestConnection(ctx context.Context, accountID, listID string) error {
+	if err := validateListTarget(accountID, listID); err != nil {
+		return fmt.Errorf("test connection: %w", err)
+	}
+
 	var respEnvelope APIResponse[jsontext.Value]
 
 	err := doWithRetry(ctx, c, http.MethodGet, listsPath(accountID, listID), nil, &respEnvelope)
@@ -123,6 +128,10 @@ func doWithRetry[T any](ctx context.Context, client *Client, method, path string
 			}
 		}()
 
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return newResponseError(resp, readErrorBody(resp.Body))
+		}
+
 		respBytes, readErr := readResponseBody(resp)
 		if readErr != nil {
 			return readErr
@@ -156,6 +165,15 @@ func decodeResponse[T any](resp *http.Response, body []byte, target *APIResponse
 	return nil
 }
 
+func readErrorBody(r io.Reader) []byte {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r, maxErrorResponseBytes))
+	httputil.DrainBody(r)
+	if err != nil {
+		return nil
+	}
+	return bodyBytes
+}
+
 func readResponseBody(resp *http.Response) ([]byte, error) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
@@ -183,6 +201,20 @@ func listsPath(accountID string, segments ...string) string {
 		path.WriteString(escapeSegment(segment))
 	}
 	return path.String()
+}
+
+func validateListTarget(accountID, listID string) error {
+	if err := validateIdentifier("account id", accountID); err != nil {
+		return err
+	}
+	return validateIdentifier("list id", listID)
+}
+
+func validateIdentifier(kind, value string) error {
+	if !httputil.IsValidIdentifier(value) {
+		return fmt.Errorf("invalid cloudflare %s %q", kind, httputil.TruncateText(value, 64))
+	}
+	return nil
 }
 
 func escapeSegment(segment string) string {
