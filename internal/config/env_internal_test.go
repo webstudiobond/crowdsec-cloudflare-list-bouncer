@@ -117,3 +117,43 @@ func TestReadSecretFile(t *testing.T) {
 		}
 	})
 }
+
+func TestGetEnvOrSecretFile_TrimsAndSkipsWhitespace(t *testing.T) {
+	t.Run("trims direct env value", func(t *testing.T) {
+		t.Setenv("TEST_TRIM_ENV", "  trimmed-value \n")
+		got, exists, err := getEnvOrSecretFile("TEST_TRIM_ENV")
+		if err != nil || !exists || got != "trimmed-value" {
+			t.Fatalf("got (%q, %v, %v), want (trimmed-value, true, nil)", got, exists, err)
+		}
+	})
+
+	t.Run("whitespace-only env falls back to secret file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "fallback.txt")
+		if err := os.WriteFile(path, []byte("from-file"), 0o600); err != nil {
+			t.Fatalf("write fallback file: %v", err)
+		}
+		t.Setenv("TEST_WS_ENV", "   \t ")
+		t.Setenv("TEST_WS_ENV_FILE", path)
+		got, exists, err := getEnvOrSecretFile("TEST_WS_ENV")
+		if err != nil || !exists || got != "from-file" {
+			t.Fatalf("got (%q, %v, %v), want (from-file, true, nil)", got, exists, err)
+		}
+	})
+}
+
+func TestHasControlChar(t *testing.T) {
+	cases := []struct {
+		input string
+		want  bool
+	}{
+		{input: "clean-token_123", want: false},
+		{input: "bad\ntoken", want: true},
+		{input: "bad\x00token", want: true},
+		{input: "bad\x7ftoken", want: true},
+	}
+	for _, tc := range cases {
+		if got := hasControlChar(tc.input); got != tc.want {
+			t.Errorf("hasControlChar(%q) = %v, want %v", tc.input, got, tc.want)
+		}
+	}
+}

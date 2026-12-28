@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,8 +79,12 @@ func Load(mainConfigPath string) (MainConfig, error) {
 		return MainConfig{}, fmt.Errorf("apply environment overrides: %w", err)
 	}
 
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	if cfg.APIKey == "" {
 		return MainConfig{}, fmt.Errorf("%w: api_key (or CS_LAPI_KEY)", ErrMissingRequiredField)
+	}
+	if hasControlChar(cfg.APIKey) {
+		return MainConfig{}, fmt.Errorf("%w: api_key contains control characters", ErrInvalidValue)
 	}
 
 	targets, err := LoadTargets(cfg.TargetsDir)
@@ -129,7 +134,11 @@ func applyMainScalar(cfg *MainConfig, key, val string) error {
 
 	switch key {
 	case "api_url":
-		cfg.APIURL = ensureTrailingSlash(expanded)
+		apiURL, urlErr := parseAPIURL(expanded)
+		if urlErr != nil {
+			return urlErr
+		}
+		cfg.APIURL = apiURL
 	case "api_key":
 		cfg.APIKey = expanded
 	case "poll_interval":
@@ -170,27 +179,35 @@ func applyMainEnvOverrides(cfg *MainConfig) error {
 	}
 
 	if envVal := os.Getenv("POLL_INTERVAL"); envVal != "" {
-		if dur, parseErr := parsePollInterval(envVal); parseErr == nil {
-			cfg.PollInterval = dur
+		dur, parseErr := parsePollInterval(envVal)
+		if parseErr != nil {
+			return parseErr
 		}
+		cfg.PollInterval = dur
 	}
 	if envVal := os.Getenv("LOG_LEVEL"); envVal != "" {
-		if level, parseErr := parseLogLevel(envVal); parseErr == nil {
-			cfg.LogLevel = level
+		level, parseErr := parseLogLevel(envVal)
+		if parseErr != nil {
+			return parseErr
 		}
+		cfg.LogLevel = level
 	}
 	if envVal := os.Getenv("LOG_TYPE"); envVal != "" {
-		if logType, parseErr := parseLogType(envVal); parseErr == nil {
-			cfg.LogType = logType
+		logType, parseErr := parseLogType(envVal)
+		if parseErr != nil {
+			return parseErr
 		}
+		cfg.LogType = logType
 	}
-	if envVal := os.Getenv("TARGETS_DIR"); envVal != "" {
+	if envVal := strings.TrimSpace(os.Getenv("TARGETS_DIR")); envVal != "" {
 		cfg.TargetsDir = envVal
 	}
 	if envVal := os.Getenv("MAX_RESPONSE_BODY_MB"); envVal != "" {
-		if bytesVal, parseErr := parseMaxResponseBodyMB(envVal); parseErr == nil {
-			cfg.MaxResponseBodyBytes = bytesVal
+		bytesVal, parseErr := parseMaxResponseBodyMB(envVal)
+		if parseErr != nil {
+			return parseErr
 		}
+		cfg.MaxResponseBodyBytes = bytesVal
 	}
 	return nil
 }
@@ -201,7 +218,11 @@ func applySecretEnvOverrides(cfg *MainConfig) error {
 		return fmt.Errorf("%w: %w", ErrInvalidValue, err)
 	}
 	if exists && val != "" {
-		cfg.APIURL = ensureTrailingSlash(val)
+		apiURL, urlErr := parseAPIURL(val)
+		if urlErr != nil {
+			return urlErr
+		}
+		cfg.APIURL = apiURL
 	}
 
 	val, exists, err = getEnvOrSecretFile("CS_LAPI_KEY")
@@ -212,6 +233,18 @@ func applySecretEnvOverrides(cfg *MainConfig) error {
 		cfg.APIKey = val
 	}
 	return nil
+}
+
+func parseAPIURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if hasControlChar(trimmed) {
+		return "", fmt.Errorf("%w: invalid api_url: contains control characters", ErrInvalidValue)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%w: invalid api_url %q: must use http or https scheme with host", ErrInvalidValue, trimmed)
+	}
+	return ensureTrailingSlash(trimmed), nil
 }
 
 func parsePollInterval(val string) (time.Duration, error) {

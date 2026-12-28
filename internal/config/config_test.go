@@ -94,6 +94,26 @@ func TestLoadValidationErrors(t *testing.T) {
 			wantErr:     config.ErrMissingRequiredField,
 		},
 		{
+			name:        "api url missing scheme",
+			mainContent: "api_url: 127.0.0.1:8080\napi_key: dummy_key\n",
+			wantErr:     config.ErrInvalidValue,
+		},
+		{
+			name:        "api url unsupported scheme",
+			mainContent: "api_url: ftp://lapi.example.com/\napi_key: dummy_key\n",
+			wantErr:     config.ErrInvalidValue,
+		},
+		{
+			name:        "api url missing host",
+			mainContent: "api_url: https:///path\napi_key: dummy_key\n",
+			wantErr:     config.ErrInvalidValue,
+		},
+		{
+			name:        "api key contains control char",
+			mainContent: "api_key: \"bad\x00key\"\n",
+			wantErr:     config.ErrInvalidValue,
+		},
+		{
 			name:        "invalid poll interval",
 			mainContent: "poll_interval: invalid_duration\n",
 			wantErr:     config.ErrInvalidValue,
@@ -183,6 +203,21 @@ func TestLoadValidationErrors(t *testing.T) {
 			targetData: "cf_api_token: valid_tok\ncf_account_id: valid_acc\ncf_list_id: valid_list\nallowed_origins:\n  - ${MISSING_CF_ORIGIN}\n",
 			wantErr:    config.ErrUnsetEnvironmentVariable,
 		},
+		{
+			name:       "target api token control char",
+			targetData: "cf_api_token: \"bad\rtok\"\ncf_account_id: valid_acc\ncf_list_id: valid_list\n",
+			wantErr:    config.ErrInvalidValue,
+		},
+		{
+			name:       "target invalid account id",
+			targetData: "cf_api_token: valid_tok\ncf_account_id: acc/../bad\ncf_list_id: valid_list\n",
+			wantErr:    config.ErrInvalidValue,
+		},
+		{
+			name:       "target invalid list id",
+			targetData: "cf_api_token: valid_tok\ncf_account_id: valid_acc\ncf_list_id: list/bad\n",
+			wantErr:    config.ErrInvalidValue,
+		},
 	}
 
 	for _, tc := range tests {
@@ -257,23 +292,25 @@ targets_dir: ` + targetsDir + `
 		}
 	})
 
-	t.Run("invalid scalar env overrides keep yaml values", func(t *testing.T) {
-		t.Setenv("POLL_INTERVAL", "0s")
-		t.Setenv("LOG_LEVEL", "invalid")
-		t.Setenv("LOG_TYPE", "invalid")
-
-		cfg, err := config.Load(mainConfigFile)
-		if err != nil {
-			t.Fatalf("unexpected Load error: %v", err)
+	t.Run("invalid scalar env overrides fail closed", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			envKey string
+			envVal string
+		}{
+			{name: "invalid poll interval", envKey: "POLL_INTERVAL", envVal: "0s"},
+			{name: "invalid log level", envKey: "LOG_LEVEL", envVal: "bad-level"},
+			{name: "invalid log type", envKey: "LOG_TYPE", envVal: "bad-type"},
+			{name: "invalid lapi url", envKey: "CS_LAPI_URL", envVal: "ftp://lapi.example.com/"},
+			{name: "lapi url with control char", envKey: "CS_LAPI_URL", envVal: "https://lapi.example.com/\x07path"},
 		}
-		if cfg.PollInterval != 30*time.Second {
-			t.Errorf("PollInterval = %v, want 30s", cfg.PollInterval)
-		}
-		if cfg.LogLevel != slog.LevelInfo {
-			t.Errorf("LogLevel = %v, want info", cfg.LogLevel)
-		}
-		if cfg.LogType != "text" {
-			t.Errorf("LogType = %q, want text", cfg.LogType)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv(tc.envKey, tc.envVal)
+				if _, err := config.Load(mainConfigFile); !errors.Is(err, config.ErrInvalidValue) {
+					t.Fatalf("Load() error = %v, want ErrInvalidValue", err)
+				}
+			})
 		}
 	})
 }
@@ -360,11 +397,12 @@ func TestLoad_MaxResponseBodyMB(t *testing.T) {
 		yamlMB    string
 		envMB     string
 		wantBytes int64
+		wantErr   bool
 	}{
 		{name: "default when unset", wantBytes: 16 * 1024 * 1024},
 		{name: "configured in yaml", yamlMB: "32", wantBytes: 32 * 1024 * 1024},
 		{name: "env overrides yaml", yamlMB: "32", envMB: "64", wantBytes: 64 * 1024 * 1024},
-		{name: "invalid env ignored keeps yaml", yamlMB: "32", envMB: "invalid", wantBytes: 32 * 1024 * 1024},
+		{name: "invalid env fails closed", yamlMB: "32", envMB: "not-a-number", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -379,6 +417,12 @@ func TestLoad_MaxResponseBodyMB(t *testing.T) {
 			t.Setenv("MAX_RESPONSE_BODY_MB", tt.envMB)
 
 			cfg, err := config.Load(cfgFile)
+			if tt.wantErr {
+				if !errors.Is(err, config.ErrInvalidValue) {
+					t.Fatalf("Load() error = %v, want ErrInvalidValue", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected Load error: %v", err)
 			}

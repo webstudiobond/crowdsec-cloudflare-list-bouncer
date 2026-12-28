@@ -42,6 +42,50 @@ allowed_origins:
 			},
 		},
 		{
+			name: "quoted values preserve hash sequences",
+			input: `
+api_key: "secret #1"
+cf_comment_prefix: 'cs #prod' # trailing comment
+`,
+			wantErr: false,
+			wantScalars: map[string]string{
+				"api_key":           "secret #1",
+				"cf_comment_prefix": "cs #prod",
+			},
+		},
+		{
+			name: "duplicate scalar key",
+			input: `
+api_url: http://127.0.0.1:8080/
+api_url: http://192.0.2.1:8080/
+`,
+			wantErr: true,
+		},
+		{
+			name: "duplicate list key",
+			input: `
+allowed_origins:
+  - src_a
+allowed_origins:
+  - src_b
+`,
+			wantErr: true,
+		},
+		{
+			name: "scalar then list collision",
+			input: `
+poll_interval: 10s
+poll_interval:
+  - 20s
+`,
+			wantErr: true,
+		},
+		{
+			name:    "oversized config rejected",
+			input:   strings.Repeat("# padding comment line\n", 50000),
+			wantErr: true,
+		},
+		{
 			name: "list item without key",
 			input: `
   - orphaned_item

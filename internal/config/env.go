@@ -15,9 +15,17 @@ func ensureTrailingSlash(rawURL string) string {
 	return rawURL
 }
 
+func hasControlChar(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	})
+}
+
 func getEnvOrSecretFile(varName string) (val string, exists bool, err error) {
-	if envVal, ok := os.LookupEnv(varName); ok && envVal != "" {
-		return envVal, true, nil
+	if envVal, ok := os.LookupEnv(varName); ok {
+		if trimmed := strings.TrimSpace(envVal); trimmed != "" {
+			return trimmed, true, nil
+		}
 	}
 	fileVar := varName + "_FILE"
 	if filePath, ok := os.LookupEnv(fileVar); ok && filePath != "" {

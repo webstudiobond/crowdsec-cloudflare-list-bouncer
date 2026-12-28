@@ -312,7 +312,49 @@ func TestTargetConfig_ZeroValue(t *testing.T) {
 	if zero.HasWildcardOrigin() || zero.NeedsUnfilteredStream() {
 		t.Error("zero TargetConfig must not enable wildcard or unfiltered stream")
 	}
-	if got := zero.PriorityOrigins(); got != nil {
-		t.Errorf("zero TargetConfig PriorityOrigins() = %v, want nil", got)
+	if zero.PriorityOrigins() != nil {
+		t.Errorf("zero TargetConfig PriorityOrigins() = %v, want nil", zero.PriorityOrigins())
+	}
+}
+
+func TestTargetConfig_AllowsDecisionType(t *testing.T) {
+	fromSlice := config.TargetConfig{AllowedDecisionTypes: []string{" ban ", "captcha"}}
+	if !fromSlice.AllowsDecisionType("ban") || fromSlice.AllowsDecisionType("throttle") {
+		t.Fatal("unexpected AllowsDecisionType result for slice config")
+	}
+
+	fromSet := config.TargetConfig{AllowedDecisionTypesSet: map[string]struct{}{"drop": {}}}
+	if !fromSet.AllowsDecisionType("drop") || fromSet.AllowsDecisionType("allow") {
+		t.Fatal("unexpected AllowsDecisionType result for set config")
+	}
+}
+
+func TestLoadTargets_RejectsDuplicates(t *testing.T) {
+	tests := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{
+			name:   "duplicate target name",
+			first:  "name: shared-name\ncf_api_token: tok-a\ncf_account_id: acc-a\ncf_list_id: list-a\n",
+			second: "name: shared-name\ncf_api_token: tok-b\ncf_account_id: acc-b\ncf_list_id: list-b\n",
+		},
+		{
+			name:   "duplicate account and list id",
+			first:  "name: first-target\ncf_api_token: tok-1\ncf_account_id: shared-acc\ncf_list_id: shared-list\n",
+			second: "name: second-target\ncf_api_token: tok-2\ncf_account_id: shared-acc\ncf_list_id: shared-list\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makeTargetsDir(t, t.TempDir(), "dups")
+			writeFile(t, filepath.Join(dir, "a.yaml"), tc.first)
+			writeFile(t, filepath.Join(dir, "b.yaml"), tc.second)
+			if _, err := config.LoadTargets(dir); !errors.Is(err, config.ErrInvalidValue) {
+				t.Fatalf("LoadTargets() error = %v, want ErrInvalidValue", err)
+			}
+		})
 	}
 }

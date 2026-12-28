@@ -37,7 +37,7 @@ func buildDesiredState(cfg *config.TargetConfig, state *decisionState) desiredPl
 		origin := state.pool.get(dec.originID)
 		dType := state.pool.get(dec.typeID)
 		priority, ok := cfg.OriginPriority(origin)
-		if !ok || !cfg.AllowsDecision(origin, dType) {
+		if !ok || !cfg.AllowsDecisionType(dType) {
 			return
 		}
 

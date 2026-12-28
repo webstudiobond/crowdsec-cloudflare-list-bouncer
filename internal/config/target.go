@@ -30,6 +30,11 @@ type TargetConfig struct {
 	MergeSubnets            bool
 }
 
+type targetListKey struct {
+	accountID string
+	listID    string
+}
+
 // LoadTargets discovers and parses all target definitions within the specified directory.
 func LoadTargets(dirPath string) ([]TargetConfig, error) {
 	entries, err := os.ReadDir(filepath.Clean(dirPath))
@@ -38,6 +43,8 @@ func LoadTargets(dirPath string) ([]TargetConfig, error) {
 	}
 
 	targets := make([]TargetConfig, 0, len(entries))
+	seenNames := make(map[string]string, len(entries))
+	seenLists := make(map[targetListKey]string, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -52,6 +59,9 @@ func LoadTargets(dirPath string) ([]TargetConfig, error) {
 		if loadErr != nil {
 			return nil, fmt.Errorf("parse target %q: %w", targetPath, loadErr)
 		}
+		if dupErr := validateUniqueTarget(seenNames, seenLists, &target, targetPath); dupErr != nil {
+			return nil, dupErr
+		}
 		targets = append(targets, target)
 	}
 
@@ -62,8 +72,24 @@ func LoadTargets(dirPath string) ([]TargetConfig, error) {
 	return targets, nil
 }
 
+func validateUniqueTarget(seenNames map[string]string, seenLists map[targetListKey]string, target *TargetConfig, path string) error {
+	if prev, exists := seenNames[target.Name]; exists {
+		return fmt.Errorf("%w: duplicate target name %q in %s (already defined in %s)", ErrInvalidValue, target.Name, path, prev)
+	}
+	seenNames[target.Name] = path
+
+	listKey := targetListKey{accountID: target.CFAccountID, listID: target.CFListID}
+	if prev, exists := seenLists[listKey]; exists {
+		return fmt.Errorf("%w: duplicate cloudflare list %s/%s in %s (already targeted by %s)",
+			ErrInvalidValue, target.CFAccountID, target.CFListID, path, prev)
+	}
+	seenLists[listKey] = path
+	return nil
+}
+
 // OriginPriority returns the priority index for origin (0 is highest) and whether
-// the origin is permitted. Explicit entries win over "*" even when listed after it.
+// the origin is permitted. Explicit entries match before "*" fallback, so origins
+// listed after "*" receive lower priority than "*".
 func (t *TargetConfig) OriginPriority(origin string) (int, bool) {
 	if t.originPriorities != nil {
 		if origin != originWildcard {
@@ -87,11 +113,8 @@ func (t *TargetConfig) OriginPriority(origin string) (int, bool) {
 	return 0, false
 }
 
-// AllowsDecision reports whether both origin and decisionType are permitted by this target.
-func (t *TargetConfig) AllowsDecision(origin, decisionType string) bool {
-	if _, ok := t.OriginPriority(origin); !ok {
-		return false
-	}
+// AllowsDecisionType reports whether decisionType is permitted by this target.
+func (t *TargetConfig) AllowsDecisionType(decisionType string) bool {
 	if t.AllowedDecisionTypesSet != nil {
 		_, ok := t.AllowedDecisionTypesSet[decisionType]
 		return ok
@@ -99,6 +122,14 @@ func (t *TargetConfig) AllowsDecision(origin, decisionType string) bool {
 	return slices.ContainsFunc(t.AllowedDecisionTypes, func(entry string) bool {
 		return strings.TrimSpace(entry) == decisionType
 	})
+}
+
+// AllowsDecision reports whether both origin and decisionType are permitted by this target.
+func (t *TargetConfig) AllowsDecision(origin, decisionType string) bool {
+	if _, ok := t.OriginPriority(origin); !ok {
+		return false
+	}
+	return t.AllowsDecisionType(decisionType)
 }
 
 // HasWildcardOrigin reports whether "*" is present in the target's allowed origins.
@@ -190,18 +221,53 @@ func loadTargetFile(path string) (target TargetConfig, err error) {
 		}
 	}
 
-	if target.CFApiToken == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_api_token in %s", ErrMissingRequiredField, path)
-	}
-	if target.CFAccountID == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_account_id in %s", ErrMissingRequiredField, path)
-	}
-	if target.CFListID == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_list_id in %s", ErrMissingRequiredField, path)
+	if err := validateTarget(&target, path); err != nil {
+		return TargetConfig{}, err
 	}
 
 	finalizeTargetPolicies(&target)
 	return target, nil
+}
+
+func validateTarget(target *TargetConfig, path string) error {
+	target.CFApiToken = strings.TrimSpace(target.CFApiToken)
+	target.CFAccountID = strings.TrimSpace(target.CFAccountID)
+	target.CFListID = strings.TrimSpace(target.CFListID)
+
+	if target.CFApiToken == "" {
+		return fmt.Errorf("%w: cf_api_token in %s", ErrMissingRequiredField, path)
+	}
+	if hasControlChar(target.CFApiToken) {
+		return fmt.Errorf("%w: cf_api_token contains control characters in %s", ErrInvalidValue, path)
+	}
+	if target.CFAccountID == "" {
+		return fmt.Errorf("%w: cf_account_id in %s", ErrMissingRequiredField, path)
+	}
+	if !isValidIdentifier(target.CFAccountID) {
+		return fmt.Errorf("%w: invalid cf_account_id %q in %s", ErrInvalidValue, target.CFAccountID, path)
+	}
+	if target.CFListID == "" {
+		return fmt.Errorf("%w: cf_list_id in %s", ErrMissingRequiredField, path)
+	}
+	if !isValidIdentifier(target.CFListID) {
+		return fmt.Errorf("%w: invalid cf_list_id %q in %s", ErrInvalidValue, target.CFListID, path)
+	}
+	return nil
+}
+
+func isValidIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func finalizeTargetPolicies(target *TargetConfig) {

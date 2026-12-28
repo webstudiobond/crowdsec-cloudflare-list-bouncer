@@ -39,7 +39,7 @@ cf_comment_prefix: crowdsec
 #   - "CAPI": Community blocklists received from CrowdSec Central API (high volume)
 #   - "lists": Third-party blocklists configured in CrowdSec
 #   - "null": Matches decisions with an empty origin ("")
-#   - "*": Wildcard matching any other origin (explicit entries outrank "*" even if listed after it)
+#   - "*": Wildcard matching any other origin (explicit entries match before "*" fallback, so origins listed after "*" receive lower priority)
 # Note: Using "*" or "null" disables server-side LAPI "?origins=" stream filtering so all
 # origins are streamed. When max_list_items > 0 or "*" is set, higher-priority origins are
 # refreshed via /v1/decisions.
