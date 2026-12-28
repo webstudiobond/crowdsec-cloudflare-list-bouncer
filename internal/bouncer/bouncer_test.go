@@ -1,11 +1,15 @@
 package bouncer_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/bouncer"
@@ -14,441 +18,396 @@ import (
 	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/crowdsec"
 )
 
-type mockCSStreamer struct {
-	err  error
-	resp crowdsec.StreamResponse
-}
-
-func (m *mockCSStreamer) StreamDecisions(_ context.Context, _ bool) (crowdsec.StreamResponse, error) {
-	return m.resp, m.err
-}
-
-type mockCFManager struct {
-	addErr       error
-	findErr      error
-	deleteErr    error
-	foundUUID    string
-	addedItems   []cloudflare.ItemPayload
-	deletedItems []string
-	notFound     bool
-}
-
-func (m *mockCFManager) AddItems(_ context.Context, _, _ string, items []cloudflare.ItemPayload) error {
-	if m.addErr != nil {
-		return m.addErr
-	}
-	m.addedItems = append(m.addedItems, items...)
-	return nil
-}
-
-func (m *mockCFManager) FindItemByIP(_ context.Context, _, _, ip string) (cloudflare.ListItem, bool, error) {
-	if m.findErr != nil {
-		return cloudflare.ListItem{}, false, m.findErr
-	}
-	if m.notFound {
-		return cloudflare.ListItem{}, false, nil
-	}
-	if m.foundUUID != "" {
-		return cloudflare.ListItem{
-			ID: m.foundUUID,
-			IP: ip,
-		}, true, nil
-	}
-	return cloudflare.ListItem{}, false, nil
-}
-
-func (m *mockCFManager) DeleteItems(_ context.Context, _, _ string, itemIDs []string) error {
-	if m.deleteErr != nil {
-		return m.deleteErr
-	}
-	m.deletedItems = append(m.deletedItems, itemIDs...)
-	return nil
-}
-
 func TestSyncTick_MultiTargetFiltering(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name             string
-		wantFirstAddedIP string
-		wantAdded1       int
-		wantAdded2       int
-		wantDeleted1     int
-		wantDeleted2     int
-	}{
-		{
-			name:             "fan-out filters CAPI from both, cscli from target-2",
-			wantFirstAddedIP: "2001:db8:1234:5678::/64",
-			wantAdded1:       1,
-			wantAdded2:       1,
-			wantDeleted1:     1,
-			wantDeleted2:     0,
+	target1 := config.TargetConfig{
+		Name:                 "target-all-local",
+		CFApiToken:           "tok-multi-1",
+		CFAccountID:          "acc-multi-1",
+		CFListID:             "list-multi-1",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"manual_a"},
+		AllowedDecisionTypes: []string{"custom_block"},
+	}
+	target2 := config.TargetConfig{
+		Name:                    "target-detector-only",
+		CFApiToken:              "tok-multi-2",
+		CFAccountID:             "acc-multi-2",
+		CFListID:                "list-multi-2",
+		CFCommentPrefix:         "cs",
+		AllowedOriginsSet:       map[string]struct{}{"detector_a": {}},
+		AllowedDecisionTypesSet: map[string]struct{}{"block_a": {}},
+	}
+
+	streamResp := crowdsec.StreamResponse{
+		New: []crowdsec.Decision{
+			{Origin: "detector_a", Type: "block_a", Scope: "Ip", Value: "192.0.2.51", Scenario: "ssh-bf", ID: 1},
+			{Origin: target1.AllowedOrigins[0], Type: target1.AllowedDecisionTypes[0], Scope: "Ip", Value: "2001:db8:1234:5678::1", Scenario: "manual-ban", ID: 2},
+			{Origin: "ignored_feed", Type: "captcha", Scope: "Ip", Value: "198.51.100.51", Scenario: "community", ID: 3},
+		},
+		Deleted: []crowdsec.Decision{
+			{Origin: target1.AllowedOrigins[0], Type: target1.AllowedDecisionTypes[0], Scope: "Ip", Value: "198.51.100.50", Scenario: "manual-ban", ID: 4},
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	mainCfg := config.MainConfig{
+		Targets:      []config.TargetConfig{target1, target2},
+		PollInterval: 10 * time.Millisecond,
+	}
 
-			streamResp := crowdsec.StreamResponse{
-				New: []crowdsec.Decision{
-					{Origin: "crowdsec", Type: "ban", Scope: "Ip", Value: "192.0.2.1", Scenario: "ssh-bf", ID: 1},
-					{Origin: "cscli", Type: "custom_block", Scope: "Ip", Value: "2001:db8:1234:5678::1", Scenario: "manual-ban", ID: 2},
-					{Origin: "CAPI", Type: "captcha", Scope: "Ip", Value: "198.51.100.1", Scenario: "community-blocklist", ID: 3},
-				},
-				Deleted: []crowdsec.Decision{
-					{Origin: "local_agent", Type: "manual_remediation", Scope: "Ip", Value: "198.51.100.50", Scenario: "manual-ban", ID: 4},
-				},
-			}
+	mockCS := &mockCSStreamer{resp: streamResp}
+	mockCF1 := &mockCFManager{
+		listItems: []cloudflare.ListItem{{ID: "uuid-stale-1", IP: "198.51.100.50"}},
+	}
+	mockCF2 := &mockCFManager{}
 
-			target1 := config.TargetConfig{
-				Name:                    "target-all-local",
-				CFApiToken:              "tok-multi-1",
-				CFAccountID:             "acc-multi-1",
-				CFListID:                "list-multi-1",
-				CFCommentPrefix:         "cs",
-				AllowedOriginsSet:       map[string]struct{}{"local_agent": {}, "cscli": {}},
-				AllowedDecisionTypesSet: map[string]struct{}{"custom_block": {}, "manual_remediation": {}},
-			}
+	factory := func(token string) bouncer.CloudflareListManager {
+		if token == target1.CFApiToken {
+			return mockCF1
+		}
+		return mockCF2
+	}
 
-			target2 := config.TargetConfig{
-				Name:                    "target-crowdsec-only",
-				CFApiToken:              "tok-multi-2",
-				CFAccountID:             "acc-multi-2",
-				CFListID:                "list-multi-2",
-				CFCommentPrefix:         "cs",
-				AllowedOriginsSet:       map[string]struct{}{"crowdsec": {}},
-				AllowedDecisionTypesSet: map[string]struct{}{"ban": {}},
-			}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := bouncer.New(&mainCfg, mockCS, factory, logger)
 
-			mainCfg := config.MainConfig{
-				Targets:      []config.TargetConfig{target1, target2},
-				PollInterval: 10 * time.Millisecond,
-			}
+	if err := b.SyncTick(context.Background(), true); err != nil {
+		t.Fatalf("SyncTick failed: %v", err)
+	}
 
-			mockCS := &mockCSStreamer{resp: streamResp}
-			mockCF1 := &mockCFManager{foundUUID: "uuid-target-1"}
-			mockCF2 := &mockCFManager{foundUUID: "uuid-target-2"}
-
-			factory := func(token string) bouncer.CloudflareListManager {
-				if token == "tok-multi-1" {
-					return mockCF1
-				}
-				return mockCF2
-			}
-
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			b := bouncer.New(&mainCfg, mockCS, factory, logger)
-
-			ctx := context.Background()
-			if err := b.SyncTick(ctx, true); err != nil {
-				t.Fatalf("SyncTick failed: %v", err)
-			}
-
-			if len(mockCF1.addedItems) != tc.wantAdded1 {
-				t.Fatalf("target1 expected %d added items, got %d", tc.wantAdded1, len(mockCF1.addedItems))
-			}
-			if mockCF1.addedItems[0].IP != tc.wantFirstAddedIP {
-				t.Errorf("target1 item 0 IP = %q, want %q", mockCF1.addedItems[0].IP, tc.wantFirstAddedIP)
-			}
-
-			if len(mockCF2.addedItems) != tc.wantAdded2 {
-				t.Fatalf("target2 expected %d added item, got %d", tc.wantAdded2, len(mockCF2.addedItems))
-			}
-
-			if len(mockCF1.deletedItems) != tc.wantDeleted1 {
-				t.Errorf("target1 deleted count = %d, want %d", len(mockCF1.deletedItems), tc.wantDeleted1)
-			}
-			if len(mockCF2.deletedItems) != tc.wantDeleted2 {
-				t.Errorf("target2 deleted count = %d, want %d", len(mockCF2.deletedItems), tc.wantDeleted2)
-			}
-		})
+	if len(mockCF1.addedItems) != 1 || mockCF1.addedItems[0].IP != "2001:db8:1234:5678::/64" {
+		t.Fatalf("target1 addedItems = %+v, want [2001:db8:1234:5678::/64]", mockCF1.addedItems)
+	}
+	if !slices.Equal(mockCF1.deletedItems, []string{"uuid-stale-1"}) {
+		t.Errorf("target1 deletedItems = %v, want [uuid-stale-1]", mockCF1.deletedItems)
+	}
+	if len(mockCF2.addedItems) != 1 || mockCF2.addedItems[0].IP != streamResp.New[0].Value {
+		t.Fatalf("target2 addedItems = %+v, want [%s]", mockCF2.addedItems, streamResp.New[0].Value)
+	}
+	if len(mockCF2.deletedItems) != 0 {
+		t.Errorf("target2 deletedItems = %v, want empty", mockCF2.deletedItems)
 	}
 }
 
-func TestSyncTick_EmptyAndErrors(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		streamErr error
-		addErr    error
-		name      string
-		resp      crowdsec.StreamResponse
-		wantErr   bool
-	}{
-		{
-			streamErr: nil,
-			addErr:    nil,
-			name:      "empty stream response returns nil immediately",
-			resp:      crowdsec.StreamResponse{},
-			wantErr:   false,
-		},
-		{
-			streamErr: errors.New("stream network error"),
-			addErr:    nil,
-			name:      "stream failure returns error",
-			resp:      crowdsec.StreamResponse{},
-			wantErr:   true,
-		},
-		{
-			streamErr: nil,
-			addErr:    errors.New("cloudflare add items failed"),
-			name:      "applyBatch error is logged without failing SyncTick",
-			resp: crowdsec.StreamResponse{
-				New: []crowdsec.Decision{
-					{Origin: "custom_cscli", Type: "block", Scope: "Ip", Value: "192.0.2.2", Scenario: "ssh-bf", ID: 1},
-				},
+func newOverlayFixture() (*bouncer.Bouncer, *mockCSFullClient, *mockCFManager, config.TargetConfig) {
+	target := config.TargetConfig{
+		Name:                 "target-overlay",
+		CFApiToken:           "tok-overlay",
+		CFAccountID:          "acc-overlay",
+		CFListID:             "list-overlay",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"cli_src", "*"},
+		AllowedDecisionTypes: []string{"block_op"},
+		MaxListItems:         1,
+	}
+	mainCfg := config.MainConfig{
+		Targets:      []config.TargetConfig{target},
+		PollInterval: time.Minute,
+	}
+	mockCS := &mockCSFullClient{
+		streamResp: crowdsec.StreamResponse{
+			New: []crowdsec.Decision{
+				{Origin: "bulk_feed", Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "192.0.2.10", Scenario: "feed", ID: 10},
 			},
-			wantErr: false,
+		},
+		overlayDecisions: []crowdsec.Decision{
+			{Origin: target.AllowedOrigins[0], Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "192.0.2.20", Scenario: "manual", ID: 20},
 		},
 	}
+	mockCF := &mockCFManager{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
+	return b, mockCS, mockCF, target
+}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			target := config.TargetConfig{
-				Name:                    "target-empty-check",
-				CFApiToken:              "tok-empty-check",
-				CFAccountID:             "acc-empty-check",
-				CFListID:                "list-empty-check",
-				CFCommentPrefix:         "cs",
-				AllowedOriginsSet:       map[string]struct{}{"custom_cscli": {}},
-				AllowedDecisionTypesSet: map[string]struct{}{"block": {}},
+func TestSyncTick_OverlayPeriodicAndDirtyRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, mockCS, mockCF, target := newOverlayFixture()
+		mustTick := func(startup bool) {
+			t.Helper()
+			if err := b.SyncTick(context.Background(), startup); err != nil {
+				t.Fatalf("SyncTick(startup=%v) failed: %v", startup, err)
 			}
+		}
 
-			mainCfg := config.MainConfig{
-				Targets:      []config.TargetConfig{target},
-				PollInterval: 10 * time.Millisecond,
-			}
+		mustTick(true)
+		if mockCS.overlayCalls != 1 || !slices.Equal(mockCS.overlayOrigins, target.AllowedOrigins[:1]) {
+			t.Fatalf("overlayCalls=%d origins=%v", mockCS.overlayCalls, mockCS.overlayOrigins)
+		}
+		if len(mockCF.addedItems) != 1 || mockCF.addedItems[0].IP != mockCS.overlayDecisions[0].Value {
+			t.Fatalf("addedItems = %+v, want priority overlay IP", mockCF.addedItems)
+		}
 
-			mockCS := &mockCSStreamer{resp: tc.resp, err: tc.streamErr}
-			mockCF := &mockCFManager{addErr: tc.addErr}
-			factory := func(_ string) bouncer.CloudflareListManager {
-				return mockCF
-			}
+		mockCS.streamResp = crowdsec.StreamResponse{Deleted: []crowdsec.Decision{{ID: 999}}}
+		mockCS.overlayErr = errors.New("temporary lapi error")
+		mustTick(false)
+		if mockCS.overlayCalls != 2 || len(mockCF.deletedItems) != 0 {
+			t.Fatalf("calls=%d deleted=%v, want 2 and empty", mockCS.overlayCalls, mockCF.deletedItems)
+		}
 
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			b := bouncer.New(&mainCfg, mockCS, factory, logger)
+		mockCS.streamResp = crowdsec.StreamResponse{}
+		mockCS.overlayErr = nil
+		mockCS.overlayDecisions = nil
+		mustTick(false)
+		if mockCS.overlayCalls != 3 || len(mockCF.addedItems) != 2 {
+			t.Fatalf("calls=%d added=%+v, want 3 and 2 items", mockCS.overlayCalls, mockCF.addedItems)
+		}
 
-			err := b.SyncTick(context.Background(), false)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("SyncTick() error = %v, wantErr = %v", err, tc.wantErr)
-			}
-		})
+		mustTick(false)
+		if mockCS.overlayCalls != 3 {
+			t.Fatalf("quiet tick must skip overlay refresh, calls=%d", mockCS.overlayCalls)
+		}
+
+		mockCS.overlayErr = errors.New("periodic failure")
+		time.Sleep(5 * time.Minute)
+		mustTick(false)
+		if mockCS.overlayCalls != 4 {
+			t.Fatalf("expected periodic overlay refresh, calls=%d", mockCS.overlayCalls)
+		}
+	})
+}
+
+func TestSyncTick_OverlayStartupFailure(t *testing.T) {
+	t.Parallel()
+
+	b, mockCS, _, _ := newOverlayFixture()
+	mockCS.overlayErr = errors.New("startup overlay failed")
+	if err := b.SyncTick(context.Background(), true); err == nil {
+		t.Fatal("expected startup overlay error, got nil")
 	}
 }
 
-func TestDecisionNormalizationAndFiltering(t *testing.T) {
+func TestSyncTick_OverlaySkippedWithoutLister(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name        string
-		newDec      []crowdsec.Decision
-		delDec      []crowdsec.Decision
-		wantAdded   int
-		wantDeleted int
-	}{
-		{
-			name: "unparseable or wide IP decisions are skipped",
-			newDec: []crowdsec.Decision{
-				{Origin: "parser", Type: "drop", Scope: "Ip", Value: "not-an-ip", Scenario: "bad-syntax"},
-				{Origin: "analyzer", Type: "isolate", Scope: "Range", Value: "10.0.0.0/8", Scenario: "disallowed-wide-cidr"},
-			},
-			delDec: []crowdsec.Decision{
-				{Origin: "filter", Type: "reject", Scope: "Country", Value: "US", Scenario: "unsupported-scope"},
-			},
-			wantAdded:   0,
-			wantDeleted: 0,
-		},
-		{
-			name: "origin allowed but decision type disallowed",
-			newDec: []crowdsec.Decision{
-				{Origin: "engine", Type: "captcha", Scope: "Ip", Value: "198.51.100.2", Scenario: "captcha-rule"},
-			},
-			delDec: []crowdsec.Decision{
-				{Origin: "daemon", Type: "throttle", Scope: "Ip", Value: "198.51.100.3", Scenario: "throttle-rule"},
-			},
-			wantAdded:   0,
-			wantDeleted: 0,
-		},
+	target := config.TargetConfig{
+		Name:                 "target-no-lister",
+		CFApiToken:           "tok-no-lister",
+		CFAccountID:          "acc-no-lister",
+		CFListID:             "list-no-lister",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"pri_src", "fallback_src"},
+		AllowedDecisionTypes: []string{"pri_act"},
+		MaxListItems:         5,
 	}
+	mainCfg := config.MainConfig{Targets: []config.TargetConfig{target}, PollInterval: time.Second}
+	mockCS := &mockCSStreamer{}
+	mockCF := &mockCFManager{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			target := config.TargetConfig{
-				Name:                    "target-norm-check",
-				CFApiToken:              "tok-norm-check",
-				CFAccountID:             "acc-norm-check",
-				CFListID:                "list-norm-check",
-				CFCommentPrefix:         "cs",
-				AllowedOriginsSet:       map[string]struct{}{"engine": {}, "daemon": {}},
-				AllowedDecisionTypesSet: map[string]struct{}{"drop": {}, "isolate": {}, "reject": {}},
-			}
-
-			mainCfg := config.MainConfig{
-				Targets:      []config.TargetConfig{target},
-				PollInterval: 10 * time.Millisecond,
-			}
-
-			mockCS := &mockCSStreamer{
-				resp: crowdsec.StreamResponse{
-					New:     tc.newDec,
-					Deleted: tc.delDec,
-				},
-			}
-			mockCF := &mockCFManager{}
-			factory := func(_ string) bouncer.CloudflareListManager {
-				return mockCF
-			}
-
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			b := bouncer.New(&mainCfg, mockCS, factory, logger)
-
-			if err := b.SyncTick(context.Background(), false); err != nil {
-				t.Fatalf("SyncTick() unexpected error: %v", err)
-			}
-
-			if len(mockCF.addedItems) != tc.wantAdded {
-				t.Errorf("got %d added items, want %d", len(mockCF.addedItems), tc.wantAdded)
-			}
-			if len(mockCF.deletedItems) != tc.wantDeleted {
-				t.Errorf("got %d deleted items, want %d", len(mockCF.deletedItems), tc.wantDeleted)
-			}
-		})
+	if err := b.SyncTick(context.Background(), true); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestApplyDeletions_Branches(t *testing.T) {
+func TestSyncTick_ErrorsAndDefaultNoOverlay(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		findErr     error
-		deleteErr   error
-		name        string
-		foundUUID   string
-		wantDeleted int
-		notFound    bool
-	}{
-		{
-			findErr:     errors.New("find failed"),
-			deleteErr:   nil,
-			name:        "find item returns error, continues without failure",
-			foundUUID:   "",
-			wantDeleted: 0,
-			notFound:    false,
-		},
-		{
-			findErr:     nil,
-			deleteErr:   nil,
-			name:        "item not found in list, early returns cleanly",
-			foundUUID:   "",
-			wantDeleted: 0,
-			notFound:    true,
-		},
-		{
-			findErr:     nil,
-			deleteErr:   errors.New("delete failed"),
-			name:        "delete items returns error, logged without failure",
-			foundUUID:   "uuid-to-delete",
-			wantDeleted: 0,
-			notFound:    false,
-		},
+	target := config.TargetConfig{
+		Name:                 "target-default",
+		CFApiToken:           "tok-default",
+		CFAccountID:          "acc-default",
+		CFListID:             "list-default",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"local_a", "local_b"},
+		AllowedDecisionTypes: []string{"block_b"},
+	}
+	mainCfg := config.MainConfig{
+		Targets:      []config.TargetConfig{target},
+		PollInterval: 10 * time.Millisecond,
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	mockCS := &mockCSFullClient{
+		streamResp: crowdsec.StreamResponse{
+			New: []crowdsec.Decision{
+				{Origin: "parser", Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "not-an-ip", Scenario: "bad"},
+				{Origin: target.AllowedOrigins[0], Type: target.AllowedDecisionTypes[0], Scope: "Range", Value: "10.0.0.0/8", Scenario: "bogon"},
+				{Origin: target.AllowedOrigins[0], Type: "captcha", Scope: "Ip", Value: "198.51.100.2", Scenario: "wrong-type"},
+			},
+		},
+	}
+	mockCF := &mockCFManager{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
 
-			target := config.TargetConfig{
-				Name:                    "target-del-check",
-				CFApiToken:              "tok-del-check",
-				CFAccountID:             "acc-del-check",
-				CFListID:                "list-del-check",
-				CFCommentPrefix:         "cs",
-				AllowedOriginsSet:       map[string]struct{}{"capi_feed": {}},
-				AllowedDecisionTypesSet: map[string]struct{}{"deny": {}},
-			}
+	if err := b.SyncTick(context.Background(), true); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mockCS.overlayCalls != 0 {
+		t.Fatalf("default config without max_list_items or wildcard must skip overlay, calls=%d", mockCS.overlayCalls)
+	}
+	if mockCF.addCalls != 0 || mockCF.deleteCalls != 0 {
+		t.Fatalf("expected zero mutations, got add=%d delete=%d", mockCF.addCalls, mockCF.deleteCalls)
+	}
 
-			mainCfg := config.MainConfig{
-				Targets:      []config.TargetConfig{target},
-				PollInterval: 10 * time.Millisecond,
-			}
-
-			mockCS := &mockCSStreamer{
-				resp: crowdsec.StreamResponse{
-					Deleted: []crowdsec.Decision{
-						{Origin: "capi_feed", Type: "deny", Scope: "Ip", Value: "203.0.113.1", Scenario: "manual-del"},
-					},
-				},
-			}
-			mockCF := &mockCFManager{
-				findErr:   tc.findErr,
-				deleteErr: tc.deleteErr,
-				foundUUID: tc.foundUUID,
-				notFound:  tc.notFound,
-			}
-
-			factory := func(_ string) bouncer.CloudflareListManager {
-				return mockCF
-			}
-
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			b := bouncer.New(&mainCfg, mockCS, factory, logger)
-
-			if err := b.SyncTick(context.Background(), false); err != nil {
-				t.Fatalf("SyncTick() unexpected error = %v", err)
-			}
-		})
+	mockCS.streamErr = errors.New("stream down")
+	if err := b.SyncTick(context.Background(), false); err == nil {
+		t.Fatal("expected stream error, got nil")
 	}
 }
 
 func TestRun_Scenarios(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mainCfg := config.MainConfig{
+			Targets:      []config.TargetConfig{},
+			PollInterval: 10 * time.Second,
+		}
+
+		mockCS := &mockCSStreamer{
+			err:           errors.New("lapi booting"),
+			failAfterCall: 1,
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return &mockCFManager{} }, logger)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- b.Run(ctx)
+		}()
+
+		time.Sleep(15 * time.Second)
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Fatalf("Run() unexpected error: %v", err)
+		}
+		if len(mockCS.startupCalls) < 2 || !mockCS.startupCalls[0] || !mockCS.startupCalls[1] {
+			t.Fatalf("startupCalls = %v, want first two calls to be true after initial failure", mockCS.startupCalls)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		mainCfg := config.MainConfig{
+			Targets:      []config.TargetConfig{},
+			PollInterval: 10 * time.Second,
+		}
+		mockCS := &mockCSStreamer{}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return &mockCFManager{} }, logger)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- b.Run(ctx)
+		}()
+
+		time.Sleep(15 * time.Second)
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Fatalf("Run() unexpected error: %v", err)
+		}
+		if len(mockCS.startupCalls) < 2 || !mockCS.startupCalls[0] || mockCS.startupCalls[1] {
+			t.Fatalf("startupCalls = %v, want [true false ...]", mockCS.startupCalls)
+		}
+	})
+}
+
+func TestSyncTick_StartupSkipsDeletedAndDeltaDeletesFirst(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		streamErr error
-		name      string
-		timeout   time.Duration
-	}{
-		{
-			streamErr: nil,
-			name:      "daemon advances on ticker and exits cleanly on timeout",
-			timeout:   25 * time.Millisecond,
-		},
-		{
-			streamErr: errors.New("tick stream error"),
-			name:      "daemon logs tick error and continues until context canceled",
-			timeout:   25 * time.Millisecond,
-		},
+	t.Run("streaming consumer passes nil onDeleted on startup", func(t *testing.T) {
+		t.Parallel()
+		target := config.TargetConfig{
+			Name:                 "target-stream-del",
+			CFApiToken:           "tok-stream-del",
+			CFAccountID:          "acc-stream-del",
+			CFListID:             "list-stream-del",
+			CFCommentPrefix:      "cs",
+			AllowedOrigins:       []string{"sd_src"},
+			AllowedDecisionTypes: []string{"sd_act"},
+		}
+		mainCfg := config.MainConfig{Targets: []config.TargetConfig{target}, PollInterval: time.Second}
+		decision := crowdsec.Decision{Origin: target.AllowedOrigins[0], Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "192.0.2.71", ID: 1}
+		mockCS := &mockCSFullClient{
+			streamResp: crowdsec.StreamResponse{New: []crowdsec.Decision{decision}, Deleted: []crowdsec.Decision{decision}},
+		}
+		mockCF := &mockCFManager{}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
+
+		if err := b.SyncTick(context.Background(), true); err != nil {
+			t.Fatalf("startup SyncTick failed: %v", err)
+		}
+		if err := b.SyncTick(context.Background(), false); err != nil {
+			t.Fatalf("delta SyncTick failed: %v", err)
+		}
+		if !slices.Equal(mockCS.deletedCallbacks, []bool{false, true}) {
+			t.Fatalf("deletedCallbacks = %v, want [false true]", mockCS.deletedCallbacks)
+		}
+	})
+
+	t.Run("fallback skips deleted on startup and deletes before new on delta", func(t *testing.T) {
+		t.Parallel()
+		target := config.TargetConfig{
+			Name:                 "target-fallback-del",
+			CFApiToken:           "tok-fallback-del",
+			CFAccountID:          "acc-fallback-del",
+			CFListID:             "list-fallback-del",
+			CFCommentPrefix:      "cs",
+			AllowedOrigins:       []string{"fb_src"},
+			AllowedDecisionTypes: []string{"fb_act"},
+		}
+		mainCfg := config.MainConfig{Targets: []config.TargetConfig{target}, PollInterval: time.Second}
+		decision := crowdsec.Decision{Origin: target.AllowedOrigins[0], Type: target.AllowedDecisionTypes[0], Scope: "Ip", Value: "198.51.100.44", ID: 10}
+		mockCS := &mockCSStreamer{
+			resp: crowdsec.StreamResponse{New: []crowdsec.Decision{decision}, Deleted: []crowdsec.Decision{decision}},
+		}
+		mockCF := &mockCFManager{}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
+
+		if err := b.SyncTick(context.Background(), true); err != nil {
+			t.Fatalf("startup SyncTick failed: %v", err)
+		}
+		if len(mockCF.addedItems) != 1 || mockCF.addedItems[0].IP != decision.Value {
+			t.Fatalf("startup must retain active decision, addedItems=%+v", mockCF.addedItems)
+		}
+		if err := b.SyncTick(context.Background(), false); err != nil {
+			t.Fatalf("delta SyncTick failed: %v", err)
+		}
+		if mockCF.deleteCalls != 0 {
+			t.Fatalf("delta must apply Deleted before New, deleteCalls=%d", mockCF.deleteCalls)
+		}
+	})
+}
+
+func TestSyncTick_AndRun_ContextCanceled(t *testing.T) {
+	t.Parallel()
+
+	target := config.TargetConfig{
+		Name:                 "target-cancel",
+		CFApiToken:           "tok-cancel",
+		CFAccountID:          "acc-cancel",
+		CFListID:             "list-cancel",
+		CFCommentPrefix:      "cs",
+		AllowedOrigins:       []string{"cn_src"},
+		AllowedDecisionTypes: []string{"cn_act"},
+	}
+	mainCfg := config.MainConfig{Targets: []config.TargetConfig{target}, PollInterval: time.Second}
+	mockCS := &mockCSStreamer{}
+	mockCF := &mockCFManager{}
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	b := bouncer.New(&mainCfg, mockCS, func(string) bouncer.CloudflareListManager { return mockCF }, logger)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.SyncTick(ctx, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SyncTick(canceled) err = %v, want context.Canceled", err)
+	}
+	if mockCF.listCalls != 0 {
+		t.Fatalf("expected canceled SyncTick to skip target, listCalls=%d", mockCF.listCalls)
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			mainCfg := config.MainConfig{
-				Targets:      []config.TargetConfig{},
-				PollInterval: 5 * time.Millisecond,
-			}
-
-			mockCS := &mockCSStreamer{err: tc.streamErr}
-			factory := func(_ string) bouncer.CloudflareListManager {
-				return &mockCFManager{}
-			}
-
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			b := bouncer.New(&mainCfg, mockCS, factory, logger)
-
-			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
-			defer cancel()
-
-			err := b.Run(ctx)
-			if err != nil {
-				t.Fatalf("Run() unexpected error: %v", err)
-			}
-		})
+	logBuf.Reset()
+	if err := b.Run(ctx); err != nil {
+		t.Fatalf("Run(canceled) err = %v, want nil", err)
+	}
+	if strings.Contains(logBuf.String(), "synchronization tick failed") {
+		t.Fatalf("canceled Run must not log tick failure: %s", logBuf.String())
 	}
 }

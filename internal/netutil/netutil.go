@@ -41,6 +41,27 @@ var (
 	}
 )
 
+// ParseCanonicalPrefix parses a bare IP or CIDR without trimming whitespace,
+// collapsing IPv6 prefixes, or applying bogon filters. It rejects zoned IPv6
+// addresses, masks host bits, and unmaps IPv4-in-IPv6 prefixes.
+func ParseCanonicalPrefix(value string) (netip.Prefix, bool) {
+	var prefix netip.Prefix
+	var err error
+	if strings.Contains(value, "/") {
+		prefix, err = netip.ParsePrefix(value)
+	} else {
+		var addr netip.Addr
+		addr, err = netip.ParseAddr(value)
+		if err == nil && addr.Zone() == "" {
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+	}
+	if err != nil || !prefix.IsValid() {
+		return netip.Prefix{}, false
+	}
+	return canonicalPrefix(prefix), true
+}
+
 // NormalizePrefix validates a CrowdSec scope and value, collapses narrow IPv6
 // prefixes to /64 for Cloudflare IP Lists, and rejects non-public ranges.
 func NormalizePrefix(scope, value string) (netip.Prefix, bool) {

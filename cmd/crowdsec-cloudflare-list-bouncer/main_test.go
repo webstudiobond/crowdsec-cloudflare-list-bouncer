@@ -51,6 +51,10 @@ func (m *mockCloudflareClient) DeleteItems(_ context.Context, _, _ string, _ []s
 	return nil
 }
 
+func (m *mockCloudflareClient) ListItems(_ context.Context, _, _ string) ([]cloudflare.ListItem, error) {
+	return nil, nil
+}
+
 type mockDaemonRunnerWithFactory struct {
 	factory func(token string) bouncer.CloudflareListManager
 	runErr  error
@@ -504,6 +508,21 @@ func TestCollectTargetOrigins(t *testing.T) {
 				{AllowedOrigins: []string{"  trim-space  ", "unique-origin"}},
 			},
 			want: []string{"dup-origin", "trim-space", "unique-origin"},
+		},
+		{
+			name: "wildcard target disables stream filter",
+			targets: []config.TargetConfig{
+				{AllowedOrigins: []string{"src-x"}},
+				{AllowedOrigins: []string{"src-y", "*"}},
+			},
+			want: nil,
+		},
+		{
+			name: "null origin target disables stream filter",
+			targets: []config.TargetConfig{
+				{AllowedOrigins: []string{"src-z", "null"}},
+			},
+			want: nil,
 		},
 	}
 

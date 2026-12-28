@@ -617,3 +617,45 @@ func TestNormalizeIP_MatchesPrefixFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCanonicalPrefix(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		value  string
+		want   string
+		wantOK bool
+	}{
+		{name: "ipv4 address", value: "192.0.2.10", want: "192.0.2.10/32", wantOK: true},
+		{name: "ipv4 with host prefix", value: "192.0.2.11/32", want: "192.0.2.11/32", wantOK: true},
+		{name: "private ipv4 allowed without bogon filter", value: "10.0.0.1", want: "10.0.0.1/32", wantOK: true},
+		{name: "ipv6 address preserved as /128", value: "2001:db8::10", want: "2001:db8::10/128", wantOK: true},
+		{name: "ipv6 uppercase host prefix", value: "2001:DB8::11/128", want: "2001:db8::11/128", wantOK: true},
+		{name: "ipv6 uncompressed form", value: "2001:db8:0:0:0:0:0:12", want: "2001:db8::12/128", wantOK: true},
+		{name: "ipv4-mapped address unmapped", value: "::ffff:192.0.2.13", want: "192.0.2.13/32", wantOK: true},
+		{name: "ipv4-mapped cidr unmapped", value: "::ffff:198.51.100.0/121", want: "198.51.100.0/25", wantOK: true},
+		{name: "ipv4 cidr masked", value: "203.0.113.21/26", want: "203.0.113.0/26", wantOK: true},
+		{name: "ipv6 cidr masked", value: "2001:db8:2::21/64", want: "2001:db8:2::/64", wantOK: true},
+		{name: "empty value", value: "", wantOK: false},
+		{name: "garbage", value: "not-an-ip", wantOK: false},
+		{name: "padded value rejected", value: " 192.0.2.30", wantOK: false},
+		{name: "impossible mask rejected", value: "192.0.2.31/33", wantOK: false},
+		{name: "zoned ipv6 address rejected", value: "2001:db8::9%eth0", wantOK: false},
+		{name: "zoned ipv6 prefix rejected", value: "2001:db8::9%eth0/128", wantOK: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := netutil.ParseCanonicalPrefix(tc.value)
+			if ok != tc.wantOK {
+				t.Fatalf("ParseCanonicalPrefix(%q) ok = %v, want %v", tc.value, ok, tc.wantOK)
+			}
+			if ok && got.String() != tc.want {
+				t.Fatalf("ParseCanonicalPrefix(%q) = %q, want %q", tc.value, got.String(), tc.want)
+			}
+		})
+	}
+}

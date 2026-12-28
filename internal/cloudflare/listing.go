@@ -8,7 +8,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
-	"strings"
+
+	"github.com/webstudiobond/crowdsec-cloudflare-list-bouncer/internal/netutil"
 )
 
 const (
@@ -47,7 +48,7 @@ func (c *Client) ListItems(ctx context.Context, accountID, listID string) ([]Lis
 // FindItemByIP returns the item matching ip exactly via netip, preventing
 // Cloudflare's prefix search from deleting a neighbouring address.
 func (c *Client) FindItemByIP(ctx context.Context, accountID, listID, ip string) (ListItem, bool, error) {
-	target, ok := canonicalIP(ip)
+	target, ok := netutil.ParseCanonicalPrefix(ip)
 	if !ok {
 		return ListItem{}, false, fmt.Errorf("search item by ip %q: unparseable ip address", ip)
 	}
@@ -58,7 +59,7 @@ func (c *Client) FindItemByIP(ctx context.Context, accountID, listID, ip string)
 		match, found = ListItem{}, false
 		return c.walkItemPages(ctx, accountID, listID, pageParams(searchTerm(target), searchPageSize), maxSearchPages, func(page []ListItem) bool {
 			for _, item := range page {
-				if candidate, valid := canonicalIP(item.IP); valid && candidate == target {
+				if candidate, valid := netutil.ParseCanonicalPrefix(item.IP); valid && candidate == target {
 					match, found = item, true
 					return true
 				}
@@ -133,28 +134,4 @@ func searchTerm(prefix netip.Prefix) string {
 		return prefix.Addr().String()
 	}
 	return prefix.String()
-}
-
-func canonicalIP(value string) (netip.Prefix, bool) {
-	var prefix netip.Prefix
-	var err error
-	if strings.Contains(value, "/") {
-		prefix, err = netip.ParsePrefix(value)
-	} else {
-		var addr netip.Addr
-		addr, err = netip.ParseAddr(value)
-		if err == nil && addr.Zone() == "" {
-			prefix = netip.PrefixFrom(addr, addr.BitLen())
-		}
-	}
-	if err != nil || !prefix.IsValid() {
-		return netip.Prefix{}, false
-	}
-
-	masked := prefix.Masked()
-	if masked.Bits() == masked.Addr().BitLen() {
-		addr := masked.Addr().Unmap()
-		return netip.PrefixFrom(addr, addr.BitLen()), true
-	}
-	return masked, true
 }
