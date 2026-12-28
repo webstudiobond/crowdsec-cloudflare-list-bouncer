@@ -6,7 +6,7 @@ COVERAGE_DIR  := coverage
 
 .PHONY: go-check go-test go-coverage go-vulncheck go-verify security-trivy docker-lint \
         shell-lint shell-fmt shell-test shell-coverage shell-verify secrets-scan \
-        verify coverage build build-amd64 build-arm64 install uninstall clean
+        verify coverage build build-amd64 build-arm64 clean
 
 go-check:
 	@test -z "$$(gofmt -s -l .)" || (echo "Unformatted files found. Run 'gofmt -s -w .' to fix them." && false)
@@ -62,22 +62,6 @@ build-amd64:
 
 build-arm64:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.Version=$(VERSION)" -o crowdsec-cloudflare-list-bouncer ./cmd/crowdsec-cloudflare-list-bouncer
-
-install: build
-	install -d /usr/bin /etc/default /etc/crowdsec/bouncers/cloudflare-list-targets.d /etc/systemd/system
-	install -m 500 crowdsec-cloudflare-list-bouncer /usr/bin/
-	install -m 400 config/crowdsec-cloudflare-list-bouncer.default /etc/default/crowdsec-cloudflare-list-bouncer
-	install -m 400 config/crowdsec-cloudflare-list-bouncer.yaml /etc/crowdsec/bouncers/
-	install -m 400 config/cloudflare-list-targets.d/example.yaml /etc/crowdsec/bouncers/cloudflare-list-targets.d/main.yaml
-	install -m 644 systemd/crowdsec-cloudflare-list-bouncer.service /etc/systemd/system/
-	systemctl daemon-reload
-	systemctl enable crowdsec-cloudflare-list-bouncer
-
-uninstall:
-	systemctl disable --now crowdsec-cloudflare-list-bouncer 2>/dev/null || true
-	rm -f /usr/bin/crowdsec-cloudflare-list-bouncer
-	rm -f /etc/systemd/system/crowdsec-cloudflare-list-bouncer.service
-	systemctl daemon-reload
 
 clean:
 	rm -rf $(COVERAGE_DIR) .bashunit coverage.out coverage.html *.out dist crowdsec-cloudflare-list-bouncer build_linux_amd64 build_linux_arm64 release_archives release_packages signed_repo

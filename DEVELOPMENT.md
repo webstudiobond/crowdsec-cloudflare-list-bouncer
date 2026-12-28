@@ -292,6 +292,4 @@ Configure the installed files according to your environment (detailed options an
 | `make verify` | Full quality gate executing `go-verify`, `shell-verify`, `docker-lint`, `security-trivy`, and `secrets-scan`. **Must be executed prior to submitting a pull request.** |
 | `make coverage` | Sequentially executes `go-coverage` and `shell-coverage`. |
 | `make build` | Builds the daemon executable. Accepts optional `VERSION`, `GOOS`, and `GOARCH`. |
-| `make install` | Installs the binary, default configuration, and systemd service on the host system. |
-| `make uninstall` | Stops and disables the service, removing installed systemd unit and binary files. |
 | `make clean` | Removes test coverage reports (`coverage/`, `coverage.out`), test runner cache (`.bashunit/`), and distribution packages (`dist/`). |

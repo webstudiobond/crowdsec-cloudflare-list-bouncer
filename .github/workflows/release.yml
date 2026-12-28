@@ -85,6 +85,8 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      gh_pages_exists: ${{ steps.gh_pages.outputs.exists }}
     permissions:
       contents: read
     steps:
@@ -182,40 +184,21 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check gh-pages Branch
-        id: gh_pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          status="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/branches/gh-pages")"
-          case "${status}" in
-            200)
-              printf 'exists=true\n' >> "${GITHUB_OUTPUT}"
-              ;;
-            404)
-              printf 'exists=false\n' >> "${GITHUB_OUTPUT}"
-              ;;
-            *)
-              printf 'Unexpected status %s checking gh-pages branch\n' "${status}" >&2
-              exit 1
-              ;;
-          esac
-
       - name: Checkout gh-pages Branch
-        if: steps.gh_pages.outputs.exists == 'true'
+        if: needs.sign.outputs.gh_pages_exists == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: gh-pages
           path: gh-pages-branch
 
       - name: Checkout Repository for gh-pages Init
-        if: steps.gh_pages.outputs.exists == 'false'
+        if: needs.sign.outputs.gh_pages_exists == 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: gh-pages-branch
 
       - name: Initialize Orphan gh-pages Branch
-        if: steps.gh_pages.outputs.exists == 'false'
+        if: needs.sign.outputs.gh_pages_exists == 'false'
         run: |
           git -C gh-pages-branch checkout --orphan gh-pages
           git -C gh-pages-branch rm -rf .

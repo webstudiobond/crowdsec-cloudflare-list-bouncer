@@ -29,6 +29,10 @@ contents:
     type: "config|noreplace"
     file_info:
       mode: 0400
+  - dst: /etc/crowdsec/bouncers/cloudflare-list-targets.d
+    type: dir
+    file_info:
+      mode: 0700
   - src: ./config/cloudflare-list-targets.d/example.yaml
     dst: /etc/crowdsec/bouncers/cloudflare-list-targets.d/main.yaml
     type: "config|noreplace"
