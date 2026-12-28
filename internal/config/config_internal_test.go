@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mockFileCloseFail(_ *os.File) error {
@@ -24,7 +25,7 @@ func TestDefaultFileClose(t *testing.T) {
 	}
 
 	if err := defaultFileClose(tempFile); err == nil {
-		t.Fatalf("defaultFileClose() on already closed file expected error, got nil")
+		t.Fatal("defaultFileClose() on already closed file expected error, got nil")
 	}
 }
 
@@ -35,8 +36,7 @@ func TestLoadMainFile_CloseError(t *testing.T) {
 		fileClose = prev
 	})
 
-	tempDir := t.TempDir()
-	mainFile := filepath.Join(tempDir, "main.yaml")
+	mainFile := filepath.Join(t.TempDir(), "main.yaml")
 	if err := os.WriteFile(mainFile, []byte("api_key: secret-key\n"), 0o600); err != nil {
 		t.Fatalf("write main file: %v", err)
 	}
@@ -45,73 +45,6 @@ func TestLoadMainFile_CloseError(t *testing.T) {
 	err := loadMainFile(mainFile, &cfg)
 	if err == nil || !strings.Contains(err.Error(), "close file") {
 		t.Fatalf("expected close error, got %v", err)
-	}
-}
-
-func TestLoadTargetFile_CloseError(t *testing.T) {
-	prev := fileClose
-	fileClose = mockFileCloseFail
-	t.Cleanup(func() {
-		fileClose = prev
-	})
-
-	tempDir := t.TempDir()
-	targetFile := filepath.Join(tempDir, "target.yaml")
-	content := "cf_api_token: sample-tok\ncf_account_id: sample-acc\ncf_list_id: sample-list\n"
-	if err := os.WriteFile(targetFile, []byte(content), 0o600); err != nil {
-		t.Fatalf("write target file: %v", err)
-	}
-
-	_, err := loadTargetFile(targetFile)
-	if err == nil || !strings.Contains(err.Error(), "close file") {
-		t.Fatalf("expected close error, got %v", err)
-	}
-}
-
-func TestLoadTargetFile_NonExistent(t *testing.T) {
-	_, err := loadTargetFile("/nonexistent/target/path.yaml")
-	if err == nil {
-		t.Fatalf("expected error for nonexistent target file, got nil")
-	}
-}
-
-func TestExpandEnv_UnclosedAndMultiple(t *testing.T) {
-	unclosedRes, err := expandEnv("prefix_${UNCLOSED_VAR")
-	if err != nil {
-		t.Fatalf("unexpected error for unclosed env var: %v", err)
-	}
-	if unclosedRes != "prefix_${UNCLOSED_VAR" {
-		t.Fatalf("expandEnv() = %q, want prefix_${UNCLOSED_VAR", unclosedRes)
-	}
-
-	t.Setenv("TEST_MULT_VAR_A", "first")
-	t.Setenv("TEST_MULT_VAR_B", "second")
-	multiRes, err := expandEnv("${TEST_MULT_VAR_A}_${TEST_MULT_VAR_B}")
-	if err != nil {
-		t.Fatalf("unexpected error for multi env vars: %v", err)
-	}
-	if multiRes != "first_second" {
-		t.Fatalf("expandEnv() = %q, want first_second", multiRes)
-	}
-}
-
-func TestApplyTargetList_EmptyAndErrors(t *testing.T) {
-	var target TargetConfig
-	if err := applyTargetList(&target, "allowed_origins", nil); err != nil {
-		t.Fatalf("applyTargetList() on nil slice error = %v, want nil", err)
-	}
-
-	err := applyTargetList(&target, "allowed_origins", []string{"${UNSET_ORIGIN_SPECIFIC}"})
-	if err == nil || !errors.Is(err, ErrUnsetEnvironmentVariable) {
-		t.Fatalf("applyTargetList() error = %v, want ErrUnsetEnvironmentVariable", err)
-	}
-}
-
-func TestApplyTargetScalar_ExpandEnvError(t *testing.T) {
-	var target TargetConfig
-	err := applyTargetScalar(&target, "cf_api_token", "${UNSET_SCALAR_SPECIFIC}")
-	if err == nil || !errors.Is(err, ErrUnsetEnvironmentVariable) {
-		t.Fatalf("applyTargetScalar() error = %v, want ErrUnsetEnvironmentVariable", err)
 	}
 }
 
@@ -127,10 +60,63 @@ func TestParseLogLevel_Variants(t *testing.T) {
 	}
 }
 
+func TestParsePollInterval(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "valid duration", input: " 15s ", want: 15 * time.Second},
+		{name: "zero rejected", input: "0s", wantErr: true},
+		{name: "negative rejected", input: "-2s", wantErr: true},
+		{name: "garbage rejected", input: "not-a-duration", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parsePollInterval(tc.input)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parsePollInterval(%q) error = %v, wantErr %v", tc.input, err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.want {
+				t.Fatalf("parsePollInterval(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseLogType(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{name: "text", input: "TEXT", want: "text"},
+		{name: "json", input: " json ", want: "json"},
+		{name: "unsupported", input: "yaml", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseLogType(tc.input)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parseLogType(%q) error = %v, wantErr %v", tc.input, err, tc.wantErr)
+			}
+			if !tc.wantErr && got != tc.want {
+				t.Fatalf("parseLogType(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestApplyMainEnvOverrides_TargetsDir(t *testing.T) {
 	t.Setenv("TARGETS_DIR", "/custom/targets/directory")
 	var cfg MainConfig
-	applyMainEnvOverrides(&cfg)
+	if err := applyMainEnvOverrides(&cfg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if cfg.TargetsDir != "/custom/targets/directory" {
 		t.Fatalf("TargetsDir = %q, want /custom/targets/directory", cfg.TargetsDir)
 	}

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,20 +41,8 @@ const (
 	defaultMaxResponseBodyBytes = 16 * 1024 * 1024
 	minMaxResponseBodyMB        = 16
 	maxMaxResponseBodyMB        = 512
+	maxSecretFileBytes          = 64 * 1024
 )
-
-// TargetConfig represents an individual Cloudflare account and destination list target.
-type TargetConfig struct {
-	Name                    string
-	CFApiToken              string
-	CFAccountID             string
-	CFListID                string
-	CFCommentPrefix         string
-	AllowedOriginsSet       map[string]struct{}
-	AllowedDecisionTypesSet map[string]struct{}
-	AllowedOrigins          []string
-	AllowedDecisionTypes    []string
-}
 
 // MainConfig aggregates the primary daemon settings and all active Cloudflare sync targets.
 type MainConfig struct {
@@ -84,7 +74,9 @@ func Load(mainConfigPath string) (MainConfig, error) {
 		}
 	}
 
-	applyMainEnvOverrides(&cfg)
+	if err := applyMainEnvOverrides(&cfg); err != nil {
+		return MainConfig{}, fmt.Errorf("apply environment overrides: %w", err)
+	}
 
 	if cfg.APIKey == "" {
 		return MainConfig{}, fmt.Errorf("%w: api_key (or CS_LAPI_KEY)", ErrMissingRequiredField)
@@ -97,38 +89,6 @@ func Load(mainConfigPath string) (MainConfig, error) {
 	cfg.Targets = targets
 
 	return cfg, nil
-}
-
-// LoadTargets discovers and parses all target definitions within the specified directory.
-func LoadTargets(dirPath string) ([]TargetConfig, error) {
-	entries, err := os.ReadDir(filepath.Clean(dirPath))
-	if err != nil {
-		return nil, fmt.Errorf("read targets directory: %w", err)
-	}
-
-	targets := make([]TargetConfig, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		ext := filepath.Ext(entry.Name())
-		if ext != ".yaml" && ext != ".yml" {
-			continue
-		}
-
-		targetPath := filepath.Join(dirPath, entry.Name())
-		target, err := loadTargetFile(targetPath)
-		if err != nil {
-			return nil, fmt.Errorf("parse target %q: %w", targetPath, err)
-		}
-		targets = append(targets, target)
-	}
-
-	if len(targets) == 0 {
-		return nil, fmt.Errorf("%w in %s", ErrNoTargetsFound, dirPath)
-	}
-
-	return targets, nil
 }
 
 func loadMainFile(path string, cfg *MainConfig) (err error) {
@@ -145,6 +105,11 @@ func loadMainFile(path string, cfg *MainConfig) (err error) {
 	doc, docErr := ParseDocument(file)
 	if docErr != nil {
 		return fmt.Errorf("parse document: %w", docErr)
+	}
+
+	if len(doc.Lists) > 0 {
+		listKeys := slices.Sorted(maps.Keys(doc.Lists))
+		return fmt.Errorf("%w: unexpected list configuration key %q", ErrInvalidValue, listKeys[0])
 	}
 
 	for k, v := range doc.Scalars {
@@ -168,9 +133,9 @@ func applyMainScalar(cfg *MainConfig, key, val string) error {
 	case "api_key":
 		cfg.APIKey = expanded
 	case "poll_interval":
-		dur, parseErr := time.ParseDuration(expanded)
+		dur, parseErr := parsePollInterval(expanded)
 		if parseErr != nil {
-			return fmt.Errorf("%w: invalid poll_interval %q: %w", ErrInvalidValue, expanded, parseErr)
+			return parseErr
 		}
 		cfg.PollInterval = dur
 	case "log_level":
@@ -180,7 +145,11 @@ func applyMainScalar(cfg *MainConfig, key, val string) error {
 		}
 		cfg.LogLevel = lvl
 	case "log_type":
-		cfg.LogType = strings.ToLower(expanded)
+		logType, typeErr := parseLogType(expanded)
+		if typeErr != nil {
+			return typeErr
+		}
+		cfg.LogType = logType
 	case "targets_dir":
 		cfg.TargetsDir = expanded
 	case "max_response_body_mb":
@@ -189,141 +158,79 @@ func applyMainScalar(cfg *MainConfig, key, val string) error {
 			return parseErr
 		}
 		cfg.MaxResponseBodyBytes = bytesVal
+	default:
+		return fmt.Errorf("%w: unknown configuration key %q", ErrInvalidValue, key)
 	}
 	return nil
 }
 
-func loadTargetFile(path string) (target TargetConfig, err error) {
-	file, openErr := os.Open(filepath.Clean(path))
-	if openErr != nil {
-		return TargetConfig{}, fmt.Errorf("open file: %w", openErr)
-	}
-	defer func() {
-		if closeErr := fileClose(file); closeErr != nil && err == nil {
-			err = fmt.Errorf("close file: %w", closeErr)
-		}
-	}()
-
-	doc, docErr := ParseDocument(file)
-	if docErr != nil {
-		return TargetConfig{}, fmt.Errorf("parse document: %w", docErr)
-	}
-
-	baseName := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	target = TargetConfig{
-		AllowedOrigins:          []string{"crowdsec", "cscli"},
-		AllowedDecisionTypes:    []string{"ban"},
-		AllowedOriginsSet:       make(map[string]struct{}),
-		AllowedDecisionTypesSet: make(map[string]struct{}),
-		Name:                    baseName,
-		CFCommentPrefix:         defaultCFCommentPrefix,
-	}
-
-	for k, v := range doc.Scalars {
-		if scalarErr := applyTargetScalar(&target, k, v); scalarErr != nil {
-			return TargetConfig{}, scalarErr
-		}
-	}
-
-	for k, list := range doc.Lists {
-		if listErr := applyTargetList(&target, k, list); listErr != nil {
-			return TargetConfig{}, listErr
-		}
-	}
-
-	if target.CFApiToken == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_api_token in %s", ErrMissingRequiredField, path)
-	}
-	if target.CFAccountID == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_account_id in %s", ErrMissingRequiredField, path)
-	}
-	if target.CFListID == "" {
-		return TargetConfig{}, fmt.Errorf("%w: cf_list_id in %s", ErrMissingRequiredField, path)
-	}
-
-	for _, origin := range target.AllowedOrigins {
-		target.AllowedOriginsSet[origin] = struct{}{}
-	}
-	for _, dType := range target.AllowedDecisionTypes {
-		target.AllowedDecisionTypesSet[dType] = struct{}{}
-	}
-
-	return target, nil
-}
-
-func applyTargetScalar(target *TargetConfig, key, val string) error {
-	expanded, err := expandEnv(val)
-	if err != nil {
+func applyMainEnvOverrides(cfg *MainConfig) error {
+	if err := applySecretEnvOverrides(cfg); err != nil {
 		return err
 	}
 
-	switch key {
-	case "name":
-		if strings.TrimSpace(expanded) != "" {
-			target.Name = expanded
-		}
-	case "cf_api_token":
-		target.CFApiToken = expanded
-	case "cf_account_id":
-		target.CFAccountID = expanded
-	case "cf_list_id":
-		target.CFListID = expanded
-	case "cf_comment_prefix":
-		target.CFCommentPrefix = expanded
-	}
-	return nil
-}
-
-func applyTargetList(target *TargetConfig, key string, list []string) error {
-	if len(list) == 0 {
-		return nil
-	}
-
-	expandedList := make([]string, 0, len(list))
-	for _, item := range list {
-		expanded, err := expandEnv(item)
-		if err != nil {
-			return err
-		}
-		expandedList = append(expandedList, expanded)
-	}
-
-	switch key {
-	case "allowed_origins":
-		target.AllowedOrigins = expandedList
-	case "allowed_decision_types":
-		target.AllowedDecisionTypes = expandedList
-	}
-	return nil
-}
-
-func applyMainEnvOverrides(cfg *MainConfig) {
-	if val, exists, err := getEnvOrSecretFile("CS_LAPI_URL"); err == nil && exists && val != "" {
-		cfg.APIURL = ensureTrailingSlash(val)
-	}
-	if val, exists, err := getEnvOrSecretFile("CS_LAPI_KEY"); err == nil && exists && val != "" {
-		cfg.APIKey = val
-	}
-	if val := os.Getenv("POLL_INTERVAL"); val != "" {
-		if dur, err := time.ParseDuration(val); err == nil {
+	if envVal := os.Getenv("POLL_INTERVAL"); envVal != "" {
+		if dur, parseErr := parsePollInterval(envVal); parseErr == nil {
 			cfg.PollInterval = dur
 		}
 	}
-	if val := os.Getenv("LOG_LEVEL"); val != "" {
-		if level, err := parseLogLevel(val); err == nil {
+	if envVal := os.Getenv("LOG_LEVEL"); envVal != "" {
+		if level, parseErr := parseLogLevel(envVal); parseErr == nil {
 			cfg.LogLevel = level
 		}
 	}
-	if val := os.Getenv("LOG_TYPE"); val != "" {
-		cfg.LogType = strings.ToLower(val)
+	if envVal := os.Getenv("LOG_TYPE"); envVal != "" {
+		if logType, parseErr := parseLogType(envVal); parseErr == nil {
+			cfg.LogType = logType
+		}
 	}
-	if val := os.Getenv("TARGETS_DIR"); val != "" {
-		cfg.TargetsDir = val
+	if envVal := os.Getenv("TARGETS_DIR"); envVal != "" {
+		cfg.TargetsDir = envVal
 	}
-	if val := os.Getenv("MAX_RESPONSE_BODY_MB"); val != "" {
-		if bytesVal, err := parseMaxResponseBodyMB(val); err == nil {
+	if envVal := os.Getenv("MAX_RESPONSE_BODY_MB"); envVal != "" {
+		if bytesVal, parseErr := parseMaxResponseBodyMB(envVal); parseErr == nil {
 			cfg.MaxResponseBodyBytes = bytesVal
 		}
+	}
+	return nil
+}
+
+func applySecretEnvOverrides(cfg *MainConfig) error {
+	val, exists, err := getEnvOrSecretFile("CS_LAPI_URL")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidValue, err)
+	}
+	if exists && val != "" {
+		cfg.APIURL = ensureTrailingSlash(val)
+	}
+
+	val, exists, err = getEnvOrSecretFile("CS_LAPI_KEY")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidValue, err)
+	}
+	if exists && val != "" {
+		cfg.APIKey = val
+	}
+	return nil
+}
+
+func parsePollInterval(val string) (time.Duration, error) {
+	dur, err := time.ParseDuration(strings.TrimSpace(val))
+	if err != nil {
+		return 0, fmt.Errorf("%w: invalid poll_interval %q: %w", ErrInvalidValue, val, err)
+	}
+	if dur <= 0 {
+		return 0, fmt.Errorf("%w: poll_interval must be positive, got %s", ErrInvalidValue, dur)
+	}
+	return dur, nil
+}
+
+func parseLogType(val string) (string, error) {
+	switch normalized := strings.ToLower(strings.TrimSpace(val)); normalized {
+	case "text", "json":
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("%w: unknown log_type %q", ErrInvalidValue, val)
 	}
 }
 
@@ -351,57 +258,4 @@ func parseLogLevel(val string) (slog.Level, error) {
 	default:
 		return slog.LevelInfo, fmt.Errorf("%w: unknown log level %q", ErrInvalidValue, val)
 	}
-}
-
-func ensureTrailingSlash(url string) string {
-	if !strings.HasSuffix(url, "/") {
-		return url + "/"
-	}
-	return url
-}
-
-func getEnvOrSecretFile(varName string) (val string, exists bool, err error) {
-	if val, exists := os.LookupEnv(varName); exists && val != "" {
-		return val, true, nil
-	}
-	fileVar := varName + "_FILE"
-	if filePath, exists := os.LookupEnv(fileVar); exists && filePath != "" {
-		data, err := os.ReadFile(filepath.Clean(filePath))
-		if err != nil {
-			return "", false, fmt.Errorf("read secret file %q for %s: %w", filePath, fileVar, err)
-		}
-		return strings.TrimSpace(string(data)), true, nil
-	}
-	return "", false, nil
-}
-
-func expandEnv(raw string) (string, error) {
-	if !strings.Contains(raw, "${") {
-		return raw, nil
-	}
-
-	result := raw
-	for {
-		start := strings.Index(result, "${")
-		if start == -1 {
-			break
-		}
-		end := strings.Index(result[start:], "}")
-		if end == -1 {
-			break
-		}
-		end += start
-
-		varName := result[start+2 : end]
-		envVal, exists, err := getEnvOrSecretFile(varName)
-		if err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalidValue, err)
-		}
-		if !exists || envVal == "" {
-			return "", fmt.Errorf("%w: %q", ErrUnsetEnvironmentVariable, varName)
-		}
-		result = result[:start] + envVal + result[end+1:]
-	}
-
-	return result, nil
 }
