@@ -139,9 +139,11 @@ jobs:
       - name: Prepare mock environment for Compose validation
         run: |
           cp docker/.env.example docker/.env
+          sed -i 's/^APP_UID=.*/APP_UID=1000/' docker/.env
+          sed -i 's/^APP_GID=.*/APP_GID=1000/' docker/.env
           mkdir -p docker/secrets
           for s in cs_lapi_key cf_api_token cf_account_id cf_ban_list_id; do
-            touch "docker/secrets/${s}.txt"
+            printf 'placeholder\n' > "docker/secrets/${s}.txt"
           done
 
       - name: Validate Docker Compose files

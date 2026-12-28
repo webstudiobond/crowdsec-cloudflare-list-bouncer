@@ -4,7 +4,7 @@ services:
     container_name: crowdsec-cloudflare-list-bouncer
     hostname: crowdsec-cloudflare-list-bouncer
     restart: unless-stopped
-    user: "${APP_UID:-10001}:${APP_GID:-10001}"
+    user: "${APP_UID}:${APP_GID}"
     read_only: true
     cap_drop:
       - ALL

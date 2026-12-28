@@ -19,7 +19,6 @@ Ensure the following tools and dependencies are installed prior to local develop
 - **bashunit**
 - **shellcheck**
 - **shfmt**
-- **checkbashisms**
 - **gitleaks**
 - **nfpm** (optional, for `.deb` and `.rpm` packaging)
 
@@ -40,7 +39,6 @@ Ensure the following tools and dependencies are installed prior to local develop
    hadolint --version
    shellcheck --version
    shfmt --version
-   checkbashisms --version
    gitleaks version
    bashunit --version
    ```
@@ -86,7 +84,7 @@ The project enforces strict code quality and security standards across all Go so
    ```
 
 6. **Shell Script Linting & Formatting:**
-   Analyzes all scripts and tests with `shellcheck --enable=all`, verifies formatting diffs with `shfmt -d`, and checks portability with `checkbashisms`:
+   Analyzes all scripts and tests with `shellcheck --enable=all` and verifies formatting diffs with `shfmt -d`:
    ```bash
    make shell-lint
    ```
@@ -282,7 +280,7 @@ Configure the installed files according to your environment (detailed options an
 | `make go-verify` | Sequentially executes `go-check`, `go-test`, and `go-vulncheck`. |
 | `make security-trivy` | Scans the repository filesystem for `CRITICAL` and `HIGH` severity vulnerabilities using `trivy`. |
 | `make docker-lint` | Lints `docker/Dockerfile` for security and best practices via `hadolint`. |
-| `make shell-lint` | Analyzes scripts and test files with `shellcheck`, verifies formatting diffs with `shfmt -d`, and checks portability with `checkbashisms`. |
+| `make shell-lint` | Analyzes scripts and test files with `shellcheck` and verifies formatting diffs with `shfmt -d`. |
 | `make shell-fmt` | Automatically formats all shell scripts and test files in-place using `shfmt -w -s -i 2`. |
 | `make shell-test` | Executes the complete shell unit test suite using `bashunit tests/`. |
 | `make shell-coverage` | Runs shell unit tests and generates line coverage reports in `coverage/lcov.info`. |

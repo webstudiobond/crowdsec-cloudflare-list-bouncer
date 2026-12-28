@@ -228,23 +228,22 @@ Deploy the bouncer in a rootless, hardened container with a dedicated system use
 
 ```bash
 APP_USER=crowdsec-bouncer
-APP_UID=10001
-APP_GID=10001
+APP_UID=<CHOSEN_UID>
 
 getent passwd ${APP_UID}
-getent group ${APP_GID}
+getent group ${APP_UID}
 ```
 
-If neither command produces output, create the system group and user with a disabled login shell:
+If neither command produces output, create the system user and matching group with a disabled login shell:
 
 ```bash
-sudo groupadd -g ${APP_GID} ${APP_USER}
-sudo useradd -m -d /home/${APP_USER} -s /usr/sbin/nologin -u ${APP_UID} -g ${APP_GID} ${APP_USER}
+sudo useradd -M -d /home/${APP_USER} -s /usr/sbin/nologin -u ${APP_UID} -U ${APP_USER}
 ```
 
 ### 2. Create Directory Structure
 
 ```bash
+sudo install -d -m 0700 -o ${APP_USER} -g ${APP_USER} /home/${APP_USER}
 sudo -u ${APP_USER} mkdir -p /home/${APP_USER}/{config/cloudflare-list-targets.d,secrets}
 ```
 
@@ -257,6 +256,8 @@ sudo -u ${APP_USER} curl -fsSL ${REPO}/docker/docker-compose.yaml -o /home/${APP
 sudo -u ${APP_USER} curl -fsSL ${REPO}/docker/.env.example -o /home/${APP_USER}/.env
 sudo -u ${APP_USER} curl -fsSL ${REPO}/config/crowdsec-cloudflare-list-bouncer.yaml -o /home/${APP_USER}/config/crowdsec-cloudflare-list-bouncer.yaml
 sudo -u ${APP_USER} curl -fsSL ${REPO}/config/cloudflare-list-targets.d/example.yaml -o /home/${APP_USER}/config/cloudflare-list-targets.d/main.yaml
+sudo sed -i "s/^APP_UID=.*/APP_UID=${APP_UID}/" /home/${APP_USER}/.env
+sudo sed -i "s/^APP_GID=.*/APP_GID=${APP_UID}/" /home/${APP_USER}/.env
 ```
 
 ### 4. Store Secrets via Docker Secrets
