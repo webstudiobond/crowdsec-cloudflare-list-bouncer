@@ -154,6 +154,15 @@ func TestConnection(t *testing.T) {
 			t.Parallel()
 
 			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/decisions" {
+					t.Errorf("request = %s %s, want GET /v1/decisions", r.Method, r.URL.Path)
+				}
+				if got := r.URL.Query().Get("ip"); got != "192.0.2.1" {
+					t.Errorf("ip query = %q, want 192.0.2.1", got)
+				}
+				if r.URL.Query().Has("startup") {
+					t.Errorf("unexpected startup query parameter: %q", r.URL.RawQuery)
+				}
 				if r.Header.Get("Accept") != "application/json" {
 					t.Errorf("Accept = %q, want application/json", r.Header.Get("Accept"))
 				}
@@ -257,7 +266,7 @@ func TestTestConnection_EdgeCases(t *testing.T) {
 
 	t.Run("drains body on 200 for keep-alive", func(t *testing.T) {
 		t.Parallel()
-		body := strings.NewReader(`{"new":[],"deleted":[]}`)
+		body := strings.NewReader("null")
 		transport := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,

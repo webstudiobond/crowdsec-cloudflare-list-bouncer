@@ -27,6 +27,7 @@ const (
 	bouncerName                 = "crowdsec-cloudflare-list-bouncer"
 	streamEndpointPath          = "v1/decisions/stream"
 	decisionsEndpointPath       = "v1/decisions"
+	testConnectionProbeIP       = "192.0.2.1"
 )
 
 func defaultNewRequestWithContext(ctx context.Context, method, rawURL string, body io.Reader) (*http.Request, error) {
@@ -133,10 +134,10 @@ func NewClient(baseURL, apiKey, version string, origins []string, maxBodyBytes i
 	}
 }
 
-// TestConnection validates credentials and connectivity against the LAPI stream endpoint
-// without retries so startup checks fail fast.
+// TestConnection validates credentials and connectivity using a stateless
+// single-IP decision lookup without retries or mutating LAPI's last_pull cursor.
 func (c *Client) TestConnection(ctx context.Context) error {
-	endpoint, err := c.buildEndpoint(streamEndpointPath, url.Values{"startup": {"false"}})
+	endpoint, err := c.buildEndpoint(decisionsEndpointPath, url.Values{"ip": {testConnectionProbeIP}})
 	if err != nil {
 		return fmt.Errorf("test connection: %w", err)
 	}
